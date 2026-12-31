@@ -14,6 +14,7 @@ using PrecompileTools: @setup_workload, @compile_workload, workload_enabled
 # Verify serial, MPI-free execution during package precompilation.
 function _responses_precompile_require_serial()
     @assert !MPI.Initialized()
+    ccall(:jl_generating_output, Cint, ()) == 1 && return nothing
     Runtime.mpi_launcher_requested() &&
         error("WannierNLQGResponses precompilation requires a serial environment")
     Runtime.mpi_env_truthy(

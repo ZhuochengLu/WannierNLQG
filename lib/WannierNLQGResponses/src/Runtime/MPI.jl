@@ -113,9 +113,12 @@ function load_mpi_or_error()
     end
 end
 
+"""Return whether Julia is currently generating a precompilation cache file."""
+_is_precompiling() = ccall(:jl_generating_output, Cint, ()) == 1
+
 """Register request-variable names with a context; re-evaluate their values when execution starts."""
 function make_mpi_context(env_names::String...)
-    requested = mpi_env_truthy(env_names...) || mpi_launcher_requested()
+    requested = !_is_precompiling() && (mpi_env_truthy(env_names...) || mpi_launcher_requested())
     context = MPIExecutionContext(requested ? load_mpi_or_error() : false, false)
     lock(_MPI_CONTEXT_LOCK) do
         _MPI_CONTEXT_ENV_NAMES[context] = env_names
@@ -132,8 +135,10 @@ function mpi_context_initialize!(context::MPIExecutionContext)
     lock(_MPI_CONTEXT_LOCK) do
         env_names = get(_MPI_CONTEXT_ENV_NAMES, context, nothing)
         requested =
-            mpi_launcher_requested() ||
-            (env_names === nothing ? context.has_mpi : mpi_env_truthy(env_names...))
+            !_is_precompiling() && (
+                mpi_launcher_requested() ||
+                (env_names === nothing ? context.has_mpi : mpi_env_truthy(env_names...))
+            )
         if !context.started
             context.has_mpi = requested ? load_mpi_or_error() : false
         end

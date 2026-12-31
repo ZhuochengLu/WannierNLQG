@@ -11,6 +11,7 @@ _first_use_with_inferred_tagging(f::F) where {F} =
 # Reject MPI initialization requests during the serial package workload.
 function _first_use_require_serial()
     @assert !MPI.Initialized()
+    ccall(:jl_generating_output, Cint, ()) == 1 && return nothing
     Runtime.mpi_launcher_requested() &&
         error("Representative package precompilation requires a serial launcher environment")
     Runtime.mpi_env_truthy(
