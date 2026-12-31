@@ -116,7 +116,8 @@ function native_matrix_input_reuse_cases(f; parallel = :serial)
             end
         end
         @testset "Immutable shared MMN layout and lifetime" begin
-            mktempdir() do directory
+            mktempdir() do raw_directory
+                directory = realpath(raw_directory)
                 values = reshape(ComplexF64[complex(i, -i / 7) for i in 1:24], 2, 2, 2, 3)
                 descriptor = WannierNLQG.IO.publish_preparation_shared_array(directory, values)
                 first_view = WannierNLQG.IO.read_preparation_shared_array(descriptor)

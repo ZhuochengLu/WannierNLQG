@@ -760,7 +760,7 @@ end
                 include_time_reversal = true,
                 integrand_covariance_status = "NOT_RUN",
             )
-            @test written == output
+            @test realpath(written) == realpath(output)
             @test JSON3.read(read(output, String))["schema"] == "wanniernlqg.response-symmetry/1.0"
             artifact = RESPONSE_SYMMETRY_IO.read_response_symmetry_artifact(output)
             @test artifact.model_sha256 == bytes2hex(SHA.sha256(read(model)))
@@ -770,14 +770,16 @@ end
         end
 
         magnetic_output = joinpath(directory, "artifact_qe_magnetic.json")
-        @test RESPONSE_SYMMETRY_MODULE.write_response_symmetry_artifact(
-            magnetic_output;
-            structure_file = qe_xml,
-            structure_format = :qe_xml,
-            model_file = model,
-            qe_magnetic_input_file = qe_input,
-            include_time_reversal = true,
-        ) == magnetic_output
+        @test realpath(
+            RESPONSE_SYMMETRY_MODULE.write_response_symmetry_artifact(
+                magnetic_output;
+                structure_file = qe_xml,
+                structure_format = :qe_xml,
+                model_file = model,
+                qe_magnetic_input_file = qe_input,
+                include_time_reversal = true,
+            ),
+        ) == realpath(magnetic_output)
         @test_throws ArgumentError RESPONSE_SYMMETRY_MODULE.write_response_symmetry_artifact(
             joinpath(directory, "invalid_qe_directory.json");
             structure_file = directory,

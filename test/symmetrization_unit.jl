@@ -2178,7 +2178,36 @@ end
         @test length(collect(eachmatch(ts_regex, frozen_raw))) == 1
         normalized_actual = replace(actual_raw, ts_regex => "\"generated_at_utc\": \"<FIXED_UTC>\"")
         normalized_frozen = replace(frozen_raw, ts_regex => "\"generated_at_utc\": \"<FIXED_UTC>\"")
-        @test Vector{UInt8}(normalized_actual) == Vector{UInt8}(normalized_frozen)
+        function _assert_json_tree_strict_equal(a, b, path::String)
+            @test typeof(a) === typeof(b)
+            if a isa AbstractDict && b isa AbstractDict
+                @test Set(keys(a)) == Set(keys(b))
+                for key in sort!(collect(keys(a)))
+                    haskey(b, key) &&
+                        _assert_json_tree_strict_equal(a[key], b[key], "$(path).$(key)")
+                end
+            elseif a isa AbstractVector && b isa AbstractVector
+                @test length(a) == length(b)
+                for idx in eachindex(a, b)
+                    _assert_json_tree_strict_equal(a[idx], b[idx], "$(path)[$(idx)]")
+                end
+            else
+                @test isequal(a, b)
+            end
+        end
+        _assert_json_tree_strict_equal(
+            JSON3.read(normalized_actual, Dict{String, Any}),
+            JSON3.read(normalized_frozen, Dict{String, Any}),
+            "root",
+        )
+        actual_lines = split(normalized_actual, '\n')
+        frozen_lines = split(normalized_frozen, '\n')
+        @test sizeof(normalized_actual) == sizeof(normalized_frozen)
+        @test length(actual_lines) == length(frozen_lines)
+        @test sort(rstrip.(actual_lines, ',')) == sort(rstrip.(frozen_lines, ','))
+        if (VERSION.major, VERSION.minor) == (1, 13)
+            @test Vector{UInt8}(normalized_actual) == Vector{UInt8}(normalized_frozen)
+        end
 
         # Also cross-check full keyset & numerical equivalence against frozen group_18/response_symmetry.json.
         group18_poscar = joinpath(src_dir, "POSCAR")

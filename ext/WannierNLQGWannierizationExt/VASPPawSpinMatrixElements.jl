@@ -213,11 +213,11 @@ function _write_vasp_paw_spn_provenance(
             for (key, value) in result.component_norms
                 HDF5.attributes(component_group)[key] = value
             end
-            handle["kpoints_fractional"] = reduce(
-                vcat,
-                transpose(native_point_metadata(native, k).k_fractional) for
-                k in eachindex(native.kpoints)
-            )
+            kpoints_fractional = Matrix{Float64}(undef, length(native.kpoints), 3)
+            for (index, k) in enumerate(eachindex(native.kpoints))
+                kpoints_fractional[index, :] .= native_point_metadata(native, k).k_fractional
+            end
+            handle["kpoints_fractional"] = kpoints_fractional
             handle["energies_ev"] = reduce(
                 hcat,
                 native_point_metadata(native, k).energies_ev for k in eachindex(native.kpoints)

@@ -685,7 +685,7 @@ end
     @test validated_manifest.final_production_eligible === nothing
     @test validated_manifest.post_validation_source_sha256 === nothing
     @test validated_manifest.post_validation_content_sha256 === nothing
-    @test validated_manifest.publication_identity == abspath(validated)
+    @test validated_manifest.publication_identity == realpath(validated)
     @test validated_manifest.inventory == manifest.inventory
     @test validated_manifest.lattice == manifest.lattice
     @test validated_manifest.r_vectors == manifest.r_vectors
