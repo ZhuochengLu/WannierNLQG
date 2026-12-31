@@ -44,7 +44,20 @@ jobs:
         env:
           WANNIERNLQG_TEST_MODE: fast
           WANNIERNLQG_TEST_OUTPUT_ROOT: ${{ runner.temp }}/wanniernlqg-tests
-        run: julia --project="$WANNIERNLQG_CI_PROJECT" -e 'using Pkg; Pkg.test("WannierNLQG"; julia_args=Cmd(["-L", ENV["WANNIERNLQG_CI_LOAD_PATH_BOOTSTRAP"]]))'
+        run: |
+          if [ -n "${WANNIERNLQG_CI_TEST_PROJECT:-}" ]; then
+            julia --startup-file=no --check-bounds=yes --color=yes --project="$WANNIERNLQG_CI_TEST_PROJECT" -e '
+              let root = pwd()
+                  empty!(LOAD_PATH)
+                  append!(LOAD_PATH, unique([ENV["WANNIERNLQG_CI_TEST_PROJECT"], ENV["WANNIERNLQG_CI_PROJECT"], "@stdlib"]))
+                  ENV["JULIA_LOAD_PATH"] = join(LOAD_PATH, Sys.iswindows() ? ";" : ":")
+                  cd(joinpath(root, "test"))
+                  Base.include(Main, joinpath(root, "test", "runtests.jl"))
+              end
+            '
+          else
+            julia --project="$WANNIERNLQG_CI_PROJECT" -e 'using Pkg; Pkg.test("WannierNLQG"; julia_args=Cmd(["-L", ENV["WANNIERNLQG_CI_LOAD_PATH_BOOTSTRAP"]]))'
+          fi
 
   full-shard:
     name: full-shard (${{ matrix.shard }})
@@ -72,7 +85,20 @@ jobs:
           WANNIERNLQG_TEST_MODE: full-shard
           WANNIERNLQG_TEST_SHARD: ${{ matrix.shard }}
           WANNIERNLQG_TEST_OUTPUT_ROOT: ${{ runner.temp }}/wanniernlqg-tests
-        run: julia --project="$WANNIERNLQG_CI_PROJECT" -e 'using Pkg; Pkg.test("WannierNLQG"; julia_args=Cmd(["-L", ENV["WANNIERNLQG_CI_LOAD_PATH_BOOTSTRAP"]]))'
+        run: |
+          if [ -n "${WANNIERNLQG_CI_TEST_PROJECT:-}" ]; then
+            julia --startup-file=no --check-bounds=yes --color=yes --project="$WANNIERNLQG_CI_TEST_PROJECT" -e '
+              let root = pwd()
+                  empty!(LOAD_PATH)
+                  append!(LOAD_PATH, unique([ENV["WANNIERNLQG_CI_TEST_PROJECT"], ENV["WANNIERNLQG_CI_PROJECT"], "@stdlib"]))
+                  ENV["JULIA_LOAD_PATH"] = join(LOAD_PATH, Sys.iswindows() ? ";" : ":")
+                  cd(joinpath(root, "test"))
+                  Base.include(Main, joinpath(root, "test", "runtests.jl"))
+              end
+            '
+          else
+            julia --project="$WANNIERNLQG_CI_PROJECT" -e 'using Pkg; Pkg.test("WannierNLQG"; julia_args=Cmd(["-L", ENV["WANNIERNLQG_CI_LOAD_PATH_BOOTSTRAP"]]))'
+          fi
 
   mpi-only:
     name: mpi-only
@@ -98,7 +124,19 @@ jobs:
         run: |
           mpi_observer_owner_pid=$$
           python3 -B .github/scripts/mpi_runner_resources.py --owner-pid "$mpi_observer_owner_pid" --interval 30 --max-seconds 7200 &
-          julia --project="$WANNIERNLQG_CI_PROJECT" -e 'using Pkg; Pkg.test("WannierNLQG"; julia_args=Cmd(["-L", ENV["WANNIERNLQG_CI_LOAD_PATH_BOOTSTRAP"]]))'
+          if [ -n "${WANNIERNLQG_CI_TEST_PROJECT:-}" ]; then
+            julia --startup-file=no --check-bounds=yes --color=yes --project="$WANNIERNLQG_CI_TEST_PROJECT" -e '
+              let root = pwd()
+                  empty!(LOAD_PATH)
+                  append!(LOAD_PATH, unique([ENV["WANNIERNLQG_CI_TEST_PROJECT"], ENV["WANNIERNLQG_CI_PROJECT"], "@stdlib"]))
+                  ENV["JULIA_LOAD_PATH"] = join(LOAD_PATH, Sys.iswindows() ? ";" : ":")
+                  cd(joinpath(root, "test"))
+                  Base.include(Main, joinpath(root, "test", "runtests.jl"))
+              end
+            '
+          else
+            julia --project="$WANNIERNLQG_CI_PROJECT" -e 'using Pkg; Pkg.test("WannierNLQG"; julia_args=Cmd(["-L", ENV["WANNIERNLQG_CI_LOAD_PATH_BOOTSTRAP"]]))'
+          fi
 
   ci-required:
     name: ci-required

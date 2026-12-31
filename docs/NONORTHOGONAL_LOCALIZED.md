@@ -99,7 +99,7 @@ whose default is 0.001 eV, independently of optical delta broadening. Define
 
 ```math
 D^{a,eta}_{nm}=-G^a_{nm}/2+N^a_{nm}\frac{\Delta_{nm}}{\Delta_{nm}^2+eta^2},\quad n\ne m;
-\qquad D^{a,eta}_{nn}=-G^a_{nn}/2+i\operatorname{Re}\bar B^a_{nn},
+\qquad D^{a,eta}_{nn}=-G^a_{nn}/2+i\mathrm{Re}\,\bar B^a_{nn},
 \qquad A^{a,eta}=iD^{a,eta}+\bar B^a.
 ```
 

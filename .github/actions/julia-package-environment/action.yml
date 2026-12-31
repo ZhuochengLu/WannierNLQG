@@ -15,6 +15,9 @@ runs:
           locked_path = joinpath(root, "Manifest.toml")
           locked_bytes = read(locked_path)
           project_bytes = read(joinpath(root, "Project.toml"))
+          test_locked_path = joinpath(root, "test", "Manifest.toml")
+          test_locked_bytes = read(test_locked_path)
+          test_project_bytes = read(joinpath(root, "test", "Project.toml"))
           locked = TOML.parse(String(copy(locked_bytes)))
           locked_version = VersionNumber(locked["julia_version"])
           project = TOML.parse(String(copy(project_bytes)))
@@ -55,8 +58,42 @@ runs:
               actual["pinned"] === true || error("Catalog generation dependency is not pinned: $(name)")
           end
           Pkg.precompile(; strict = true)
+          ci_test_env = ""
+          if VERSION < v"1.11"
+              # Julia 1.10 Pkg.Operations.sandbox rejects merging a workspace
+              # test/Manifest.toml whose fixed path entries overlap with the
+              # outer consumer Manifest.toml. Build an explicit temporary test
+              # environment layered over the resolved consumer manifest instead.
+              ci_test_env = mktempdir(ENV["RUNNER_TEMP"]; prefix = "wanniernlqg-ci-test-", cleanup = false)
+              consumer_project = TOML.parsefile(joinpath(consumer, "Project.toml"))
+              test_project = TOML.parse(String(copy(test_project_bytes)))
+              ci_test_deps = merge(copy(test_project["deps"]), copy(consumer_project["deps"]))
+              ci_test_compat = merge(
+                  copy(get(test_project, "compat", Dict{String, Any}())),
+                  copy(get(consumer_project, "compat", Dict{String, Any}())),
+              )
+              open(joinpath(ci_test_env, "Project.toml"), "w") do stream
+                  TOML.print(stream, Dict("deps" => ci_test_deps, "compat" => ci_test_compat))
+              end
+              cp(joinpath(consumer, "Manifest.toml"), joinpath(ci_test_env, "Manifest.toml"))
+              Pkg.activate(ci_test_env)
+              Pkg.resolve()
+              Pkg.instantiate(; allow_autoprecomp = false)
+              resolved_test = TOML.parsefile(joinpath(ci_test_env, "Manifest.toml"))
+              for name in generation_packages
+                  actual = only(resolved_test["deps"][name])
+                  expected = only(locked["deps"][name])
+                  for key in ("uuid", "version", "git-tree-sha1")
+                      actual[key] == expected[key] || error("Catalog generation dependency changed in test env: $(name) $(key)")
+                  end
+                  actual["pinned"] === true || error("Catalog generation dependency is not pinned in test env: $(name)")
+              end
+              Pkg.precompile(; strict = true)
+          end
           read(locked_path) == locked_bytes || error("Released dependency lock changed in CI")
           read(joinpath(root, "Project.toml")) == project_bytes || error("Released project changed in CI")
+          read(test_locked_path) == test_locked_bytes || error("Released test dependency lock changed in CI")
+          read(joinpath(root, "test", "Project.toml")) == test_project_bytes || error("Released test project changed in CI")
           bootstrap = joinpath(consumer, "test_load_path.jl")
           open(bootstrap, "w") do stream
               # Pkg forwards -L to incremental compiler workers as well as tests.
@@ -79,5 +116,8 @@ runs:
           open(ENV["GITHUB_ENV"], "a") do stream
               println(stream, "WANNIERNLQG_CI_PROJECT=", consumer)
               println(stream, "WANNIERNLQG_CI_LOAD_PATH_BOOTSTRAP=", bootstrap)
+              if !isempty(ci_test_env)
+                  println(stream, "WANNIERNLQG_CI_TEST_PROJECT=", ci_test_env)
+              end
           end
         '
