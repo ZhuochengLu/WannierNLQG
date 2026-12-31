@@ -8,7 +8,7 @@ end
         append!(files, joinpath.(root, filter(name -> endswith(name, ".jl"), names)))
     end
     sort!(files)
-    @test length(files) == 63
+    @test length(files) == 67
     for (index, path) in enumerate(files)
         example_module = load_documented_example(path, index)
         build_config = Base.invokelatest(getfield, example_module, :build_config)

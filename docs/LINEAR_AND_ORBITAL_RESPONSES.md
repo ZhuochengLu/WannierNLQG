@@ -82,7 +82,7 @@ Integral files use `wanniernlqg.linear-transport-vector/2.0` or `wanniernlqg.orb
 
 The canonical μ SHA-256 domain is `wanniernlqg.fermi-energy-axis/1.0`; its input is the entry count followed by each ordered Float64 IEEE-754 hexadecimal bit pattern. The release-tree SHA-256 verifies `SOURCE_MANIFEST.tsv` and hashes each sorted `relative_path + NUL + file_bytes`, excluding the two generated manifests.
 
-Each task owns its accumulators, including when interpolation is shared. The fixed lane order provides deterministic Threads/MPI reductions. Slice files retain exact energy indices (`E00001`, etc.), avoiding rounded-energy filename collisions. Large requested slice buffers are rejected before allocation with a request to split the energy axis into separate tasks.
+Each task owns its accumulators, including when interpolation is shared. The fixed lane order provides deterministic Threads/MPI reductions. Each `LORK` task takes one nonnegative photon energy. It writes `linear_optical_response_<term>.dat` for each term. At positive energy it also writes `model_dielectric_increment_<term>_integrand.dat`. Each table records `# photon_energy_ev=...`. A zero-energy slice omits the dielectric increment. Integral `LOR` retains its full conductivity spectrum and indexed dielectric files, including `model_dielectric_tensor_E00002.dat` when the second energy on a full mesh is positive.
 
 Run the self-contained example from the package root:
 
@@ -100,6 +100,6 @@ The conventional optical and linear transport tasks accept the prepared metric g
 
 ## Intrinsic Hall and localized finite-model moment slices
 
-`AHCK` uses `IntrinsicHallParameters` and `KSliceSelection` with one rank-two component and `BandSelection()`. Conventional and Projector retain their existing orthogonal Hall kernels; localized nonorthogonal inputs admit Conventional only. Occupations remain the real-energy zero-temperature Hall contract. The local value has units `S*m^2`, without a cell or sample-count divisor. A multi-chemical-potential slice writes a distinct `_M00001`, `_M00002`, ... file for each ordered axis entry. No finite-temperature Hall or zero-temperature adaptive extension is introduced.
+`AHCK` uses `IntrinsicHallParameters` and `KSliceSelection` with one rank-two component and `BandSelection()`. Conventional and Projector retain their existing orthogonal Hall kernels; localized nonorthogonal inputs admit Conventional only. Occupations remain the real-energy zero-temperature Hall contract. The local value has units `S*m^2`, without a cell or sample-count divisor. Supply one chemical potential in `fermi_energies`. The selected component is written to `intrinsic_ahc_total.dat` with `# mu_eV=...`. No finite-temperature Hall or zero-temperature adaptive extension is introduced.
 
 Localized nonorthogonal `OMK` reuses the existing Conventional finite-model orbital trace with `input_semantics=:defined_finite_model`. The original single-chemical-potential, occupation, regularization and flat-ambient-geometry conditions remain. It returns local `muB` contributions and their unchanged `srocc`, `cmocc` and total decomposition. This does not add nonorthogonal Projector or material orbital completion.

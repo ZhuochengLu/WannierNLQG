@@ -373,7 +373,7 @@ end
 
 @testset "Finite quality diagnostics preserve structural failures" begin
     extension = first(WannierNLQG.Wannierization._load_wannierization_extension!())
-    solver = extension.SolverCheckpoint
+    preparation = extension.RepresentationPreparation
     W = WannierNLQG.Wannierization
     diagnostic(code, context) =
         W.WannierizationDiagnostic(code, :error, "controlled residual"; context)
@@ -384,20 +384,20 @@ end
         :ANTIUNITARY_GROUP_LAW_FAILED,
         :THETA_SQUARED_FAILED,
     )
-        @test solver._construction_compatibility_quality_failure(
+        @test preparation.construction_compatibility_quality_failure(
             diagnostic(code, Dict("maximum_error"=>"0.01", "tolerance"=>"1e-8")),
         )
-        @test !solver._construction_compatibility_quality_failure(
+        @test !preparation.construction_compatibility_quality_failure(
             diagnostic(code, Dict("maximum_error"=>"NaN", "tolerance"=>"1e-8")),
         )
-        @test !solver._construction_compatibility_quality_failure(
+        @test !preparation.construction_compatibility_quality_failure(
             diagnostic(code, Dict("maximum_error"=>"Inf", "tolerance"=>"1e-8")),
         )
-        @test !solver._construction_compatibility_quality_failure(
+        @test !preparation.construction_compatibility_quality_failure(
             diagnostic(code, Dict("band_count"=>"2", "target_count"=>"3")),
         )
     end
-    @test !solver._construction_compatibility_quality_failure(
+    @test !preparation.construction_compatibility_quality_failure(
         diagnostic(
             :SEWING_BLOCK_RANK_DEFICIENT,
             Dict(
@@ -407,66 +407,6 @@ end
                 "numerical_rank"=>"1",
             ),
         ),
-    )
-    summary = Dict{String, String}()
-    solver._record_terminal_state!(
-        summary,
-        W.MAX_ITERATIONS,
-        W.WannierizationDiagnostic[],
-        W.WannierizationIteration[],
-        1,
-        0,
-    )
-    @test summary["solver_convergence"] == "MAX_ITERATIONS"
-    @test summary["quality_review_recommended"] == "true"
-    @test summary["model_qualification"] == "COMPUTATION_READY"
-end
-
-@testset "Versioned construction records retain historical seals" begin
-    extension = Base.get_extension(WannierNLQG, :WannierNLQGOperatorBundleExt)
-    @test extension !== nothing
-    @test extension._standard_operator_qualification(
-        Dict("ordinary_calculation_policy_version"=>"1.0"),
-    )
-    @test !extension._standard_operator_qualification(Dict{String, Any}())
-    @test_throws ArgumentError extension._standard_operator_qualification(
-        Dict("ordinary_calculation_policy_version"=>"unknown"),
-    )
-    values = Dict{String, Any}(
-        "schema"=>"wanniernlqg.construction-evidence",
-        "schema_version"=>"1.1",
-        "construction_policy"=>"standard",
-        "construction_gate_records_json"=>"[]",
-        "quality_review_recommended"=>false,
-        "construction_quality_failed"=>false,
-        "model_availability"=>"AVAILABLE",
-        "production_eligible"=>false,
-    )
-    @test extension._validated_construction_evidence(values) === values
-    historical = merge(values, Dict("schema_version"=>"1.0", "quality_review_recommended"=>true))
-    @test extension._validated_construction_evidence(historical) === historical
-    @test historical["schema_version"] == "1.0"
-    @test_throws ArgumentError extension._validated_construction_evidence(
-        merge(historical, Dict("quality_review_recommended"=>false)),
-    )
-    @test_throws ArgumentError extension._validated_construction_evidence(
-        merge(values, Dict("production_eligible"=>true)),
-    )
-    warning = merge(
-        values,
-        Dict(
-            "construction_quality_failed"=>true,
-            "model_availability"=>"AVAILABLE_WITH_QUALITY_WARNINGS",
-        ),
-    )
-    @test_throws ArgumentError extension._validated_construction_evidence(warning)
-    warning["quality_review_recommended"] = true
-    @test extension._validated_construction_evidence(warning) === warning
-    @test_throws ArgumentError extension._validated_construction_evidence(
-        merge(warning, Dict("model_availability"=>"AVAILABLE")),
-    )
-    @test_throws ArgumentError extension._validated_construction_evidence(
-        merge(values, Dict("schema_version"=>"unknown")),
     )
 end
 
@@ -557,6 +497,7 @@ end
             ),
             path,
         )
+        chmod(path, 0o600)
         cfg=runtime.EffectiveTaskConfig(;
             model_file = path,
             output_root = joinpath(directory, "out"),

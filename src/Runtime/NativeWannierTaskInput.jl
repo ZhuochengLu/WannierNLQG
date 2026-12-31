@@ -23,7 +23,15 @@ function _workflow_native_wannier_input(document, source; base_dir, artifact_dir
     windows_table = get(document, "windows", Dict())
     _task_input_keys(
         windows_table,
-        ("outer_min_ev", "outer_max_ev", "frozen_min_ev", "frozen_max_ev"),
+        (
+            "outer_min_ev",
+            "outer_max_ev",
+            "frozen_min_ev",
+            "frozen_max_ev",
+            "dis_proj_min",
+            "dis_proj_max",
+            "dis_proj_auto",
+        ),
         "windows",
     )
     windows = Dict(

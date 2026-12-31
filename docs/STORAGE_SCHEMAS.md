@@ -47,8 +47,8 @@ metadata; this inventory does not invent a new schema field. See [BCD/BCQ](BCD_B
 ## Current mathematical model
 
 The active Packed/model implementation is
-`ext/WannierNLQGOperatorBundleExt/CurrentModelFormat.jl`, included after the legacy
-implementation. Its writer and ordinary reader use mathematical format `3.0`.
+`lib/WannierNLQGBase/ext/WannierNLQGBaseOperatorBundleExt/CurrentModelFormat.jl`.
+Its writer and ordinary reader use mathematical format `3.0`.
 The model contains `model`, `geometry`, `payload`, `index`, `operators` and
 `definitions`. Required values include the finite nonsingular lattice, positive
 support/degeneracies, centers, H and position operators, component extents and
@@ -69,7 +69,7 @@ source data, not by a historical qualification label.
 
 Task-derived requests form one canonical union of the mathematical operators
 required by the selected task/method pairs. The executable owner is
-[`Core/OperatorTaskRequirements.jl`](../src/Core/OperatorTaskRequirements.jl),
+[`Core/OperatorTaskRequirements.jl`](../lib/WannierNLQGBase/src/Core/OperatorTaskRequirements.jl),
 shared by generation and Runtime consumption. The current model carries the
 actual operator inventory, component layout, units and any needed source/frame
 or target definitions. A report label or historical content digest cannot stand

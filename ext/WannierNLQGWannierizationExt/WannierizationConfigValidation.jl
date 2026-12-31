@@ -8,25 +8,8 @@ function _validate_wavefunction_gauge_contract(config)
     backend = _wannierization_input_config(config).wavefunction_gauge_backend
     artifact = _wannierization_input_config(config).wavefunction_gauge_hdf5
     authority = _wannierization_input_config(config).authoritative_hamiltonian
-    authority isa Union{NativeDFTHamiltonian, SymmetrizedDFTHamiltonian} ||
+    authority isa NativeDFTHamiltonian ||
         throw(ArgumentError("unsupported authoritative Hamiltonian $(typeof(authority))"))
-    if is_symmetrized_authority(authority)
-        backend isa StarCovariantPAWGauge || throw(
-            ArgumentError(
-                "HAMILTONIAN_REFERENCE_MISMATCH: symmetrized authority requires StarCovariantPAWGauge",
-            ),
-        )
-        _wannierization_input_config(config).sewing_backend isa AugmentationAwareSewing || throw(
-            ArgumentError(
-                "HAMILTONIAN_REFERENCE_MISMATCH: symmetrized authority requires AugmentationAwareSewing",
-            ),
-        )
-        backend.hamiltonian_correction isa FarBandCovarianceCorrection || throw(
-            ArgumentError(
-                "HAMILTONIAN_REFERENCE_MISMATCH: symmetrized authority requires FarBandCovarianceCorrection",
-            ),
-        )
-    end
     if backend isa NativeEigenstateGauge
         artifact === nothing || throw(
             ArgumentError(
@@ -36,55 +19,7 @@ function _validate_wavefunction_gauge_contract(config)
         )
         return nothing
     end
-    backend isa StarCovariantPAWGauge ||
-        throw(ArgumentError("unsupported wavefunction gauge backend $(typeof(backend))"))
-    _wannierization_input_config(config).sewing_backend isa AugmentationAwareSewing || throw(
-        ArgumentError(
-            "WAVEFUNCTION_GAUGE_BACKEND_MISMATCH: star_covariant_paw requires " *
-            "AugmentationAwareSewing",
-        ),
-    )
-    _wannierization_input_config(config).sewing_backend.thresholds.target_leakage_weight ==
-    backend.thresholds.target_leakage_weight || throw(
-        ArgumentError(
-            "TARGET_SUBSPACE_CONTRACT_MISMATCH: sewing and star-gauge target leakage-weight thresholds differ",
-        ),
-    )
-    _effective_wannierization_mode(config) == :symmetry_adapted || throw(
-        ArgumentError(
-            "WAVEFUNCTION_GAUGE_BACKEND_MISMATCH: star_covariant_paw requires " *
-            "wannierization_mode=:symmetry_adapted",
-        ),
-    )
-    artifact === nothing && throw(
-        ArgumentError(
-            "WAVEFUNCTION_GAUGE_ARTIFACT_REQUIRED: star_covariant_paw requires " *
-            "wavefunction_gauge_hdf5",
-        ),
-    )
-    if _representation_source(config) == :detected
-        source = _wannierization_input_config(config).source
-        source isa Union{QuantumEspressoWavefunctionSource, VASPWavefunctionSource} ||
-            throw(ArgumentError("star_covariant_paw requires a QE or VASP native source"))
-        source.representation_cutoff_ev === nothing || throw(
-            ArgumentError(
-                "PAW_GAUGE_FULL_CUTOFF_REQUIRED: representation_cutoff_ev must be nothing",
-            ),
-        )
-    elseif _wannierization_input_config(config).source !== nothing
-        source = _wannierization_input_config(config).source
-        source isa Union{QuantumEspressoWavefunctionSource, VASPWavefunctionSource} || throw(
-            ArgumentError(
-                "a provided star_covariant_paw representation accepts only an optional QE or VASP source",
-            ),
-        )
-        source.representation_cutoff_ev === nothing || throw(
-            ArgumentError(
-                "PAW_GAUGE_FULL_CUTOFF_REQUIRED: representation_cutoff_ev must be nothing",
-            ),
-        )
-    end
-    return nothing
+    throw(ArgumentError("unsupported wavefunction gauge backend $(typeof(backend))"))
 end
 
 # Keep the physical constraint mode independent of the sewing metric. PAW
@@ -94,10 +29,6 @@ function _validate_wannierization_mode_contract(config)
     _wannierization_input_config(config).wannierization_mode in
     (:auto, :ordinary, :symmetry_adapted) ||
         throw(ArgumentError("wannierization_mode must be :auto, :ordinary, or :symmetry_adapted"))
-    config isa BandRepresentationPreparationConfig && return nothing
-    validate_smv_fletcher_reeves_two_stage_audit_thresholds(
-        config.solver.smv_fletcher_reeves_two_stage_audit_thresholds,
-    )
     return nothing
 end
 
@@ -234,110 +165,6 @@ function _effective_wannierization_algorithms(
     return _effective_wannierization_algorithms(config)
 end
 
-"""Validate the standalone star-covariant PAW preparation contract."""
-function _validate_symmetry_covariant_wavefunction_preparation_config(
-    config::SymmetryCovariantWavefunctionPreparationConfig,
-)
-    validate_ordinary_construction_policy(config.construction_policy)
-    config.sewing_backend isa AugmentationAwareSewing || throw(
-        ArgumentError("star-covariant wavefunction preparation requires AugmentationAwareSewing"),
-    )
-    config.wavefunction_gauge_backend isa StarCovariantPAWGauge ||
-        throw(ArgumentError("standalone preparation requires StarCovariantPAWGauge"))
-    config.authoritative_hamiltonian isa Union{NativeDFTHamiltonian, SymmetrizedDFTHamiltonian} ||
-        throw(ArgumentError("unsupported authoritative Hamiltonian"))
-    contract = config.target_subspace_contract
-    if is_symmetrized_authority(config.authoritative_hamiltonian)
-        contract === nothing && throw(
-            ArgumentError(
-                "TARGET_SUBSPACE_CONTRACT_REQUIRED: SymmetrizedDFTHamiltonian requires an explicit target-subspace contract",
-            ),
-        )
-    end
-    if contract !== nothing
-        scope = contract.qualification_scope
-        size(scope.outer_mask) == size(scope.frozen_mask) ||
-            throw(ArgumentError("target-subspace masks must have identical dimensions"))
-        size(scope.outer_mask, 2) > 0 ||
-            throw(ArgumentError("target-subspace masks must contain at least one k point"))
-        source_band_range = config.source.band_range
-        source_band_range === nothing ||
-            size(scope.outer_mask, 1) == length(source_band_range) ||
-            throw(
-                ArgumentError(
-                    "TARGET_SUBSPACE_DIMENSION_MISMATCH: mask band dimension differs from source.band_range",
-                ),
-            )
-        if config.authoritative_hamiltonian isa SymmetrizedDFTHamiltonian
-            config.authoritative_hamiltonian.completion.target_complement_max_element_ev ==
-            contract.target_complement_maximum_element_ev || throw(
-                ArgumentError(
-                    "TARGET_SUBSPACE_CONTRACT_MISMATCH: Hamiltonian completion and contract H_TC thresholds differ",
-                ),
-            )
-        end
-        gauge_thresholds = config.wavefunction_gauge_backend.thresholds
-        contract_thresholds = contract.scoped_paw_thresholds
-        all(
-            field -> getfield(gauge_thresholds, field) == getfield(contract_thresholds, field),
-            fieldnames(PAWGaugeThresholds),
-        ) || throw(
-            ArgumentError(
-                "TARGET_SUBSPACE_CONTRACT_MISMATCH: gauge and scoped PAW thresholds differ",
-            ),
-        )
-        config.sewing_backend.thresholds.target_leakage_weight ==
-        contract_thresholds.target_leakage_weight || throw(
-            ArgumentError(
-                "TARGET_SUBSPACE_CONTRACT_MISMATCH: sewing and scoped target leakage-weight thresholds differ",
-            ),
-        )
-    end
-    if is_symmetrized_authority(config.authoritative_hamiltonian)
-        config.wavefunction_gauge_backend.hamiltonian_correction isa FarBandCovarianceCorrection ||
-            throw(
-                ArgumentError(
-                    "HAMILTONIAN_REFERENCE_MISMATCH: symmetrized authority requires FarBandCovarianceCorrection",
-                ),
-            )
-    end
-    config.source isa Union{QuantumEspressoWavefunctionSource, VASPWavefunctionSource} ||
-        throw(ArgumentError("star-covariant wavefunction preparation requires a QE or VASP source"))
-    config.source.representation_cutoff_ev === nothing || throw(
-        ArgumentError("PAW_GAUGE_FULL_CUTOFF_REQUIRED: representation_cutoff_ev must be nothing"),
-    )
-    config.source.band_range === nothing && throw(
-        ArgumentError(
-            "PAW_GAUGE_TARGET_BANDS_REQUIRED: source.band_range must select target bands",
-        ),
-    )
-    isempty(strip(config.output_hdf5)) && throw(ArgumentError("output_hdf5 must not be empty"))
-    config.symmetry_tolerance > 0.0 && isfinite(config.symmetry_tolerance) ||
-        throw(ArgumentError("symmetry_tolerance must be positive and finite"))
-    config.target_band_count >= 0 || throw(ArgumentError("target_band_count must be nonnegative"))
-    config.maximum_star_count === nothing ||
-        something(config.maximum_star_count) > 0 ||
-        throw(ArgumentError("maximum_star_count must be positive when provided"))
-    config.maximum_star_count === nothing ||
-        config.selected_star_indices === nothing ||
-        throw(ArgumentError("maximum_star_count and selected_star_indices are mutually exclusive"))
-    if config.selected_star_indices !== nothing
-        selected = something(config.selected_star_indices)
-        isempty(selected) && throw(ArgumentError("selected_star_indices must not be empty"))
-        all(>(0), selected) || throw(ArgumentError("selected_star_indices must be positive"))
-        issorted(selected) || throw(ArgumentError("selected_star_indices must be sorted"))
-        length(unique(selected)) == length(selected) ||
-            throw(ArgumentError("selected_star_indices must be unique"))
-    end
-    expected = length(something(config.source.band_range))
-    config.target_band_count in (0, expected) ||
-        throw(ArgumentError("target_band_count disagrees with source.band_range"))
-    config.input_symmetry_audit_json === nothing ||
-        isfile(something(config.input_symmetry_audit_json)) ||
-        throw(ArgumentError("INPUT_PROVENANCE_HOLD: input symmetry audit JSON does not exist"))
-    return nothing
-end
-
 # Validate preparation contracts before native wavefunction I/O.
 function _validate_band_representation_preparation_config(
     config::BandRepresentationPreparationConfig,
@@ -386,6 +213,82 @@ function _validate_band_representation_preparation_config(
     config.compatibility_policy in (:strict, :warn, :off) ||
         throw(ArgumentError("compatibility_policy must be :strict, :warn, or :off"))
     _validate_wavefunction_gauge_contract(config)
+    return nothing
+end
+
+# Return whether projectability-disentangled Wannierization (PDWF) is configured.
+function _pdwf_enabled(config::WannierizationConfig)
+    return config.input.dis_proj_auto ||
+           config.input.dis_proj_min !== nothing ||
+           config.input.dis_proj_max !== nothing ||
+           config.solver.initialization_backend isa ProjectabilityDisentanglementInitialization
+end
+
+# Validate PDWF threshold bounds, mutual exclusivity, and external/native AMN availability.
+function _validate_pdwf_config(config::WannierizationConfig)
+    _pdwf_enabled(config) || return nothing
+    input = config.input
+    if input.dis_proj_auto && (input.dis_proj_min !== nothing || input.dis_proj_max !== nothing)
+        throw(
+            ArgumentError(
+                "PDWF_THRESHOLD_CONFLICT: dis_proj_auto = true is mutually exclusive with manual dis_proj_min / dis_proj_max",
+            ),
+        )
+    end
+    if !input.dis_proj_auto && input.dis_proj_min === nothing && input.dis_proj_max === nothing
+        throw(
+            ArgumentError(
+                "PDWF_THRESHOLDS_REQUIRED: ProjectabilityDisentanglementInitialization requires dis_proj_auto = true or explicit dis_proj_min / dis_proj_max",
+            ),
+        )
+    end
+    if input.dis_proj_min !== nothing
+        pmin = Float64(input.dis_proj_min)
+        isfinite(pmin) && 0.0 <= pmin <= 1.0 || throw(
+            ArgumentError(
+                "PDWF_THRESHOLD_INVALID: dis_proj_min must be finite and lie in [0.0, 1.0], got $(pmin)",
+            ),
+        )
+    end
+    if input.dis_proj_max !== nothing
+        pmax = Float64(input.dis_proj_max)
+        isfinite(pmax) && 0.0 <= pmax <= 1.0 || throw(
+            ArgumentError(
+                "PDWF_THRESHOLD_INVALID: dis_proj_max must be finite and lie in [0.0, 1.0], got $(pmax)",
+            ),
+        )
+    end
+    if input.dis_proj_min !== nothing &&
+       input.dis_proj_max !== nothing &&
+       Float64(input.dis_proj_min) > Float64(input.dis_proj_max)
+        throw(
+            ArgumentError(
+                "PDWF_THRESHOLD_INVALID: dis_proj_min ($(input.dis_proj_min)) must not exceed dis_proj_max ($(input.dis_proj_max))",
+            ),
+        )
+    end
+    if config.solver.initialization_backend isa PAWSCDMInitialization
+        throw(
+            ArgumentError(
+                "PDWF_BACKEND_CONFLICT: projectability disentanglement cannot be combined with PAWSCDMInitialization",
+            ),
+        )
+    end
+    config.solver.initialization == :amn || throw(
+        ArgumentError(
+            "PROJECTABILITY_INPUT_PRECONDITION: projectability disentanglement requires initialization = :amn",
+        ),
+    )
+    has_amn_source =
+        input.amn_file !== nothing ||
+        input.matrix_elements isa
+        Union{ExternalOverlapProjectionMatrices, NativeQEPAWMatrices, NativeVASPPAWMatrices} ||
+        input.source isa Union{QuantumEspressoWavefunctionSource, VASPWavefunctionSource}
+    has_amn_source || throw(
+        ArgumentError(
+            "PROJECTABILITY_INPUT_PRECONDITION: projectability disentanglement requires external AMN or a native plane-wave PAW source",
+        ),
+    )
     return nothing
 end
 
@@ -445,23 +348,6 @@ function _validate_wannierization_config(config::WannierizationConfig)
         vasp_source.representation_cutoff_ev === nothing || throw(
             ArgumentError(
                 "VASP_PAW_RAW_COEFFICIENTS_REQUIRED: native PAW matrices require full cutoff",
-            ),
-        )
-    elseif config.input.matrix_elements isa SymmetryCompletedQEPAWMatrices
-        config.input.source isa QuantumEspressoWavefunctionSource || throw(
-            ArgumentError(
-                "QE_AUGMENTATION_METRIC_REQUIRED: SymmetryCompletedQEPAWMatrices requires a QE source",
-            ),
-        )
-        qe_source = config.input.source::QuantumEspressoWavefunctionSource
-        qe_source.representation_cutoff_ev === nothing || throw(
-            ArgumentError(
-                "QE_PAW_RAW_COEFFICIENTS_REQUIRED: completed QE matrices require full cutoff",
-            ),
-        )
-        qe_source.band_range === nothing && throw(
-            ArgumentError(
-                "PAW_GAUGE_TARGET_BANDS_REQUIRED: completed QE matrices require source.band_range",
             ),
         )
     elseif config.input.matrix_elements isa NativeQEPAWMatrices
@@ -557,9 +443,20 @@ function _validate_wannierization_config(config::WannierizationConfig)
     end
     config.checkpoint.num_dump_cycles >= 0 ||
         throw(ArgumentError("checkpoint_interval must be nonnegative"))
-    config.runtime.iteration_observer === nothing ||
-        config.runtime.iteration_observer isa Function ||
-        throw(ArgumentError("iteration_observer must be nothing or callable"))
+    config.checkpoint.num_dump_cycles == 0 || throw(
+        ArgumentError(
+            "WANNIERIZATION_PERIODIC_DUMP_UNSUPPORTED: periodic checkpoint dumping " *
+            "(num_dump_cycles > 0) is unsupported in the promoted WannierNLQGWannier engine; " *
+            "set num_dump_cycles = 0 for terminal-only checkpoint output.",
+        ),
+    )
+    config.runtime.iteration_observer === nothing || throw(
+        ArgumentError(
+            "WANNIERIZATION_ITERATION_OBSERVER_UNSUPPORTED: iteration_observer callbacks " *
+            "are unsupported in the promoted WannierNLQGWannier engine; set " *
+            "iteration_observer = nothing.",
+        ),
+    )
     allowed_formats = (:packed_hdf5, :model_tb)
     all(format -> format in allowed_formats, config.output.tb_output_formats) ||
         throw(ArgumentError("tb_output_formats accepts only :packed_hdf5 and :model_tb"))
@@ -619,11 +516,6 @@ function _validate_wannierization_config(config::WannierizationConfig)
         throw(ArgumentError("OPERATOR_SOURCE_INPUT_REQUIRED: operator_tasks require $(label)"))
     end
     acceleration = config.solver.acceleration
-    acceleration.strategy == :fixed || throw(
-        ArgumentError(
-            "REMOVED_ACCELERATION_STRATEGY: only the mode-owned fixed algorithm is supported",
-        ),
-    )
     acceleration.schedule == :nested && throw(
         ArgumentError(
             "UNSUPPORTED_LEGACY_SCHEDULE: schedule=:nested was removed; use schedule=:two_stage",
@@ -631,15 +523,12 @@ function _validate_wannierization_config(config::WannierizationConfig)
     )
     acceleration.schedule == :two_stage ||
         throw(ArgumentError("acceleration schedule must be :two_stage"))
-    acceleration.subspace_gauge_policy == :boundary_cluster_procrustes ||
-        throw(ArgumentError("subspace_gauge_policy must be :boundary_cluster_procrustes"))
-    acceleration.hot_storage_backend in (:legacy_vector, :contiguous, :auto) ||
-        throw(ArgumentError("hot_storage_backend must be :legacy_vector, :contiguous, or :auto"))
-    acceleration.u_recursive_localization_restart_interval > 0 ||
-        throw(ArgumentError("u_recursive_localization_restart_interval must be positive"))
-    acceleration.u_recursive_localization_trial_step > 0.0 &&
-    isfinite(acceleration.u_recursive_localization_trial_step) ||
-        throw(ArgumentError("u_recursive_localization_trial_step must be positive and finite"))
+    acceleration.u_optimizer in (:fletcher_reeves, :lbfgs) || throw(
+        ArgumentError(
+            "u_optimizer must be :fletcher_reeves or :lbfgs, got :$(acceleration.u_optimizer)",
+        ),
+    )
+    acceleration.lbfgs_memory >= 1 || throw(ArgumentError("lbfgs_memory must be at least 1"))
     effective_algorithms = _effective_wannierization_algorithms(config)
     effective_algorithms.localization == :smv_fletcher_reeves_two_stage &&
         _symmetry_constraints_applied(config) &&
@@ -662,34 +551,6 @@ function _validate_wannierization_config(config::WannierizationConfig)
                 "SYMMETRY_PROJECTED_SMV_FR_SCHEDULE_MISMATCH: the projected profile requires schedule=:two_stage",
             ),
         )
-    acceleration.u_acceptance in (:armijo, :strong_wolfe, :monotone, :invariant_only) || throw(
-        ArgumentError("u_acceptance must be :armijo, :strong_wolfe, :monotone, or :invariant_only"),
-    )
-    acceleration.u_initial_step > 0.0 && isfinite(acceleration.u_initial_step) ||
-        throw(ArgumentError("u_initial_step must be positive and finite"))
-    0.0 < acceleration.u_armijo_c1 < 1.0 || throw(ArgumentError("u_armijo_c1 must be in (0, 1)"))
-    acceleration.u_max_geodesic_step > 0.0 ||
-        throw(ArgumentError("u_max_geodesic_step must be positive or +Inf"))
-    0.0 < acceleration.u_backtracking_factor < 1.0 ||
-        throw(ArgumentError("u_backtracking_factor must be in (0, 1)"))
-    acceleration.u_backtracking_max_steps >= 0 ||
-        throw(ArgumentError("u_backtracking_max_steps must be nonnegative"))
-    acceleration.u_phase_branch_tolerance > 0.0 &&
-    isfinite(acceleration.u_phase_branch_tolerance) ||
-        throw(ArgumentError("u_phase_branch_tolerance must be positive and finite"))
-    acceleration.u_phase_branch_tolerance < pi ||
-        throw(ArgumentError("u_phase_branch_tolerance must be smaller than pi"))
-    acceleration.u_branch_active_set_max_orbits > 0 ||
-        throw(ArgumentError("u_branch_active_set_max_orbits must be positive"))
-    acceleration.u_armijo_c1 < acceleration.u_wolfe_c2 < 1.0 ||
-        throw(ArgumentError("u_wolfe_c2 must lie in (u_armijo_c1, 1)"))
-    acceleration.u_line_search_max_trials > 0 ||
-        throw(ArgumentError("u_line_search_max_trials must be positive"))
-    acceleration.u_objective_tolerance >= 0.0 && isfinite(acceleration.u_objective_tolerance) ||
-        throw(ArgumentError("u_objective_tolerance must be nonnegative and finite"))
-    acceleration.u_gradient_norm_tolerance > 0.0 &&
-    isfinite(acceleration.u_gradient_norm_tolerance) ||
-        throw(ArgumentError("u_gradient_norm_tolerance must be positive and finite"))
     (
         acceleration.localization_max_steps > 0 ||
         (config.solver.stage_controls !== nothing && acceleration.localization_max_steps == 0)
@@ -701,8 +562,6 @@ function _validate_wannierization_config(config::WannierizationConfig)
     acceleration.disentanglement_objective_tolerance >= 0.0 &&
     isfinite(acceleration.disentanglement_objective_tolerance) ||
         throw(ArgumentError("disentanglement_objective_tolerance must be nonnegative and finite"))
-    acceleration.z_projector_tolerance > 0.0 && isfinite(acceleration.z_projector_tolerance) ||
-        throw(ArgumentError("z_projector_tolerance must be positive and finite"))
     acceleration.z_stability_window > 0 ||
         throw(ArgumentError("z_stability_window must be positive"))
     acceleration.disentanglement_limit_policy in (:standard_continue, :strict_hold) || throw(
@@ -717,18 +576,6 @@ function _validate_wannierization_config(config::WannierizationConfig)
                 "constraint_operation_scope=:unitary/:identity requires a supplied or detected representation",
             ),
         )
-    acceleration.localization_max_condition >= 1.0 &&
-    isfinite(acceleration.localization_max_condition) ||
-        throw(ArgumentError("localization_max_condition must be finite and at least one"))
-    acceleration.u_inner_sweeps > 0 || throw(ArgumentError("u_inner_sweeps must be positive"))
-    isfinite(acceleration.u_inner_tolerance) && acceleration.u_inner_tolerance > 0.0 ||
-        throw(ArgumentError("u_inner_tolerance must be positive and finite"))
-    acceleration.u_cg_restart_interval > 0 ||
-        throw(ArgumentError("u_cg_restart_interval must be positive"))
-    acceleration.u_cg_beta_cap > 0.0 && isfinite(acceleration.u_cg_beta_cap) ||
-        throw(ArgumentError("u_cg_beta_cap must be positive and finite"))
-    0.0 < acceleration.u_cg_minimum_descent_cosine <= 1.0 ||
-        throw(ArgumentError("u_cg_minimum_descent_cosine must be in (0, 1]"))
     thresholds = config.solver.numerical_thresholds
     for (name, value) in (
         (:hermitian_residual_rtol, thresholds.hermitian_residual_rtol),
@@ -767,17 +614,16 @@ function _validate_wannierization_config(config::WannierizationConfig)
                 "SCDM_INPUT_PRECONDITION: paw_scdm_input_hdf5 is valid only with PAWSCDMInitialization",
             ),
         )
-    elseif config.solver.initialization_backend isa ProjectabilityDisentanglementInitialization
-        config.input.amn_file === nothing && throw(
-            ArgumentError(
-                "PROJECTABILITY_INPUT_PRECONDITION: projectability initialization requires AMN",
-            ),
-        )
     end
+    _validate_pdwf_config(config)
     config.solver.initialization == :amn &&
         !(config.solver.initialization_backend isa PAWSCDMInitialization) &&
         config.input.amn_file === nothing &&
         config.input.source === nothing &&
+        !(
+            config.input.matrix_elements isa
+            Union{ExternalOverlapProjectionMatrices, NativeQEPAWMatrices, NativeVASPPAWMatrices}
+        ) &&
         throw(
             ArgumentError("initialization=:amn requires amn_file or a native wavefunction source"),
         )
@@ -785,20 +631,49 @@ function _validate_wannierization_config(config::WannierizationConfig)
         config.checkpoint.restart_hdf5 === nothing &&
         throw(ArgumentError("initialization=:restart requires restart_hdf5"))
     _validate_wavefunction_gauge_contract(config)
-    if config.input.matrix_elements isa SymmetryCompletedQEPAWMatrices
-        matrices = config.input.matrix_elements::SymmetryCompletedQEPAWMatrices
-        config.input.wavefunction_gauge_backend isa StarCovariantPAWGauge || throw(
+    return nothing
+end
+
+"""Reject retired or unimplemented execution modes before any I/O or solver work."""
+function _reject_unsupported_wannierization_execution_modes(config::WannierizationConfig)
+    if config.solver.parallel == :mpi
+        throw(
             ArgumentError(
-                "WAVEFUNCTION_GAUGE_BACKEND_MISMATCH: completed QE matrices require " *
-                "StarCovariantPAWGauge",
+                "WANNIERIZATION_MPI_UNSUPPORTED: promoted WannierNLQGWannier engine is " *
+                "MPI-free single-node; use parallel = :serial or :threads (MPI remains " *
+                "supported for WannierNLQGResponses).",
             ),
         )
-        abspath(matrices.gauge_hdf5) == abspath(something(config.input.wavefunction_gauge_hdf5)) ||
-            throw(
-                ArgumentError(
-                    "WAVEFUNCTION_GAUGE_ARTIFACT_MISMATCH: matrix and solver artifacts differ",
-                ),
-            )
+    end
+    if config.solver.initialization == :restart || config.checkpoint.restart_hdf5 !== nothing
+        throw(
+            ArgumentError(
+                "WANNIERIZATION_RESTART_RETIRED: mid-iteration checkpoint continuation " *
+                "is retired in the promoted WannierNLQGWannier engine; terminal HDF5 " *
+                "checkpoints are written for inspection and TB export only.",
+            ),
+        )
+    end
+    if config.checkpoint.num_dump_cycles < 0
+        throw(ArgumentError("checkpoint_interval must be nonnegative"))
+    end
+    if config.checkpoint.num_dump_cycles > 0
+        throw(
+            ArgumentError(
+                "WANNIERIZATION_PERIODIC_DUMP_UNSUPPORTED: periodic checkpoint dumping " *
+                "(num_dump_cycles > 0) is unsupported in the promoted WannierNLQGWannier engine; " *
+                "set num_dump_cycles = 0 for terminal-only checkpoint output.",
+            ),
+        )
+    end
+    if config.runtime.iteration_observer !== nothing
+        throw(
+            ArgumentError(
+                "WANNIERIZATION_ITERATION_OBSERVER_UNSUPPORTED: iteration_observer callbacks " *
+                "are unsupported in the promoted WannierNLQGWannier engine; set " *
+                "iteration_observer = nothing.",
+            ),
+        )
     end
     return nothing
 end

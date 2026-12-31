@@ -89,6 +89,8 @@ Base.@kwdef struct SymmetrizationConfig
     mp_grid::Union{Nothing, NTuple{3, Int}} = nothing
     input_operator_bundle_file::Union{Nothing, String} = nothing
     geometry_source_states::Vector{NamedTuple} = NamedTuple[]
+    response_symmetry_file::Union{Nothing, String} = nothing
+    response_symmetry_representation_storage::Symbol = :inline
 end
 
 """Durable outputs and validation evidence from one complete symmetrization run."""

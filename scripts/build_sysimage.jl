@@ -43,7 +43,7 @@ ispath(output) && error(
     "Output directory already exists: $output. Keep previous build evidence and choose a new directory.",
 )
 project = TOML.parsefile(joinpath(source, "Project.toml"))
-@assert project["name"] == "WannierNLQG" && project["version"] == "1.2.0"
+@assert project["name"] == "WannierNLQG" && project["version"] == "1.3.0"
 manifest = TOML.parsefile(joinpath(source, "Manifest.toml"))
 verify_source_payload(source)
 native_files = native_preference_files(preferences)

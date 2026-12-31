@@ -259,66 +259,32 @@ function native_matrix_input_reuse_cases(f; parallel = :serial)
                 same_reference,
             )
         end
-        @testset "Accepted native periodic state resumes the optimizer" begin
-            periodic = joinpath(f.root, "accepted-native-periodic-$(parallel).h5")
-            first_capture = Ref(false)
-            cfg = NativeReuseSupport.reuse_config(f, "periodic-source-$(parallel)"; parallel)
-            observer = function (snapshot, args...)
-                if !first_capture[] && snapshot.u_steps > 0 && rank == 0
-                    cp(cfg.checkpoint.checkpoint_hdf5, periodic)
-                    first_capture[] = true
-                end
-            end
-            cfg = w._replace_wannierization_config(
-                cfg;
-                checkpoint = (; num_dump_cycles = 1),
-                runtime = (; iteration_observer = observer),
-            )
-            original = w.construct_wannier_functions_with_native_inputs(cfg, same_reference)
-            @test original.restart_state !== nothing
-            mpi_execution && MPI.Barrier(MPI.COMM_WORLD)
-            @test isfile(periodic)
-            if rank == 0
-                w.adopt_wannierization_checkpoint_hdf5(periodic)
-            end
-            mpi_execution && MPI.Barrier(MPI.COMM_WORLD)
-            saved = w.read_wannierization_checkpoint_hdf5(periodic)
-            @test saved.status == w.IN_PROGRESS_CHECKPOINT
-            @test saved.restart_state.optimizer_state.u_steps > 0
-            resume = NativeReuseSupport.reuse_config(f, "periodic-tail-$(parallel)"; parallel)
+        @testset "Retired restart and MPI modes reject explicitly on native reuse" begin
+            cfg =
+                NativeReuseSupport.reuse_config(f, "retired-checks-$(parallel)"; parallel = :serial)
             resume = w._replace_wannierization_config(
-                resume;
+                cfg;
                 solver = (; initialization = :restart),
-                checkpoint = (; restart_hdf5 = periodic),
+                checkpoint = (; restart_hdf5 = joinpath(f.root, "baseline.wannierization.h5")),
             )
-            continued = w.construct_wannier_functions_with_native_inputs(resume, same_reference)
-            @test continued.status == original.status
-            @test isequal(continued.v_matrix, original.v_matrix)
-            @test continued.restart_state.optimizer_state.u_steps >=
-                  saved.restart_state.optimizer_state.u_steps
-            @test continued.input_summary["native_matrix_input_origin"] ==
-                  "VALIDATED_ACCEPTED_INPUT_REUSE_PERIODIC_OPTIMIZER_RESTART"
-            terminal_hr =
-                NativeReuseSupport.reuse_config(f, "terminal-hr-refusal-$(parallel)"; parallel)
-            terminal_hr = w._replace_wannierization_config(
-                terminal_hr;
-                solver = (; initialization = :restart),
-                checkpoint = (; restart_hdf5 = cfg.checkpoint.checkpoint_hdf5),
-            )
-            @test_throws ArgumentError w.construct_wannier_functions_with_native_inputs(
-                terminal_hr,
-                same_reference,
-            )
-            @test !ispath(terminal_hr.output.model_file)
-            alternative = joinpath(f.root, "unrelated-accepted-$(parallel).bin")
-            rank == 0 && cp(same_reference["path"], alternative)
-            mpi_execution && MPI.Barrier(MPI.COMM_WORLD)
-            wrong = copy(same_reference)
-            wrong["path"] = realpath(alternative)
-            @test_throws ArgumentError w.construct_wannier_functions_with_native_inputs(
-                resume,
-                wrong,
-            )
+            restart_err = try
+                w.construct_wannier_functions_with_native_inputs(resume, same_reference)
+                nothing
+            catch e
+                e
+            end
+            @test restart_err isa ArgumentError
+            @test occursin("WANNIERIZATION_RESTART_RETIRED", sprint(showerror, restart_err))
+            @test !ispath(resume.output.model_file)
+            mpi_cfg = w._replace_wannierization_config(cfg; solver = (; parallel = :mpi))
+            mpi_err = try
+                w.construct_wannier_functions_with_native_inputs(mpi_cfg, same_reference)
+                nothing
+            catch e
+                e
+            end
+            @test mpi_err isa ArgumentError
+            @test occursin("WANNIERIZATION_MPI_UNSUPPORTED", sprint(showerror, mpi_err))
         end
         @testset "Owned QE posthoc full operators from accepted H/r state" begin
             native_full_operator_posthoc_cases(f.root; parallel)

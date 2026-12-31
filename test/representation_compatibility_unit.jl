@@ -752,3 +752,180 @@ end
         reject_math(future, "unsupported band-representation schema 2.0")
     end
 end
+
+@testset "Commit 2 representation array reuse, raw diagnostics reuse, and scratch compatibility parity" begin
+    WannierNLQG.Wannierization._load_wannierization_extension!()
+    ext = Base.get_extension(WannierNLQG, :WannierNLQGWannierizationExt)
+    rep_prep = ext.RepresentationPreparation
+    wf = ext.WorkflowOrchestration
+    sf = WannierNLQG.SymmetryFoundation
+
+    fixture = time_reversal_representation_fixture(; trim = false)
+    base_rep = fixture.representation
+    base_sewing = copy(base_rep.sewing_matrices)
+
+    # 1. Default copy_arrays=true isolates arrays; copy_arrays=false reuses exact array refs while copying dicts.
+    isolated = sf.BandRepresentation(
+        (getfield(base_rep, f) for f in fieldnames(sf.BandRepresentation)[1:16])...;
+        conventions = base_rep.conventions,
+        input_sha256 = base_rep.input_sha256,
+        input_definitions = base_rep.input_definitions,
+    )
+    @test isolated.sewing_matrices !== base_rep.sewing_matrices
+    @test isolated.sewing_matrices == base_rep.sewing_matrices
+
+    shared = sf.BandRepresentation(
+        (getfield(base_rep, f) for f in fieldnames(sf.BandRepresentation)[1:16])...;
+        conventions = base_rep.conventions,
+        input_sha256 = base_rep.input_sha256,
+        input_definitions = base_rep.input_definitions,
+        copy_arrays = false,
+    )
+    @test shared.sewing_matrices === base_rep.sewing_matrices
+    @test shared.conventions !== base_rep.conventions
+    shared.conventions["probe_tag"] = "isolated"
+    @test !haskey(base_rep.conventions, "probe_tag")
+
+    # 2. _mapped_representation_raw_diagnostics reproduces exact per-scope metrics with identical-block reuse.
+    outer_full = [trues(2), trues(2)]
+    frozen_empty = [falses(2), falses(2)]
+    raw_full = wf._mapped_representation_raw_diagnostics(base_rep, outer_full, frozen_empty)
+    @test length(raw_full) == 4 * length(base_rep.operations) * size(base_rep.energies_ev, 2)
+    for k in 1:2, op in 1:2
+        d_full = only(
+            filter(
+                d -> d.scope == :full && d.source_kpoint == k && d.operation_index == op,
+                raw_full,
+            ),
+        )
+        d_outer = only(
+            filter(
+                d -> d.scope == :outer && d.source_kpoint == k && d.operation_index == op,
+                raw_full,
+            ),
+        )
+        d_frozen = only(
+            filter(
+                d -> d.scope == :frozen && d.source_kpoint == k && d.operation_index == op,
+                raw_full,
+            ),
+        )
+        d_out = only(
+            filter(
+                d -> d.scope == :outside && d.source_kpoint == k && d.operation_index == op,
+                raw_full,
+            ),
+        )
+        @test d_outer.numerical_rank == d_full.numerical_rank == 2
+        @test d_outer.minimum_singular_value == d_full.minimum_singular_value
+        @test d_outer.maximum_singular_value == d_full.maximum_singular_value
+        @test d_outer.left_unitarity_residual == d_full.left_unitarity_residual
+        @test d_outer.right_unitarity_residual == d_full.right_unitarity_residual
+        @test d_frozen.status == :EMPTY_SCOPE
+        @test d_out.status == :EMPTY_SCOPE
+    end
+
+    # 3. Subset mask & non-zero wannier_shifts center-phase parity against exact dense formulas.
+    shifts = zeros(Int, 3, 2, 2)
+    shifts[:, 1, 1] .= [1, 0, 0]
+    shifts[:, 2, 1] .= [-1, 0, 0]
+    shifted_plan = sf.WannierSymmetryPlan(
+        fixture.plan.operations,
+        fixture.plan.representation_matrices,
+        shifts,
+    )
+    report_full = REPRESENTATION_WANNIERIZATION.validate_band_representation_compatibility(
+        base_rep,
+        shifted_plan;
+        outer_mask = outer_full,
+        frozen_mask = frozen_empty,
+    )
+    @test report_full.passed == false || maximum(report_full.target_group_law_residuals) >= 0.0
+    # Verify target group law residual matches brute-force target_representation multiplication.
+    pt = rep_prep._build_representation_product_table(base_rep.operations, base_rep.spinor)
+    op_map, _ = rep_prep._validate_target_operation_inventory(base_rep, shifted_plan, 1.0e-8)
+    oracle_target_res = zeros(Float64, 4)
+    for sk in 1:2, l in 1:2, r in 1:2
+        p = pt.product_indices[l, r]
+        ik = base_rep.kpoint_map[r, sk]
+        pk = base_rep.kpoint_map[p, sk]
+        L = sf.target_representation(shifted_plan, base_rep, l, ik, op_map[l])
+        R = sf.target_representation(shifted_plan, base_rep, r, sk, op_map[r])
+        base_rep.operations[l].antiunitary && (R = conj(R))
+        P = sf.target_representation(shifted_plan, base_rep, p, sk, op_map[p])
+        phase = cis(
+            -2.0 *
+            pi *
+            dot(base_rep.kpoints_fractional[pk, :], pt.translation_differences[:, l, r]),
+        )
+        fac = pt.spinor_factors[l, r] * phase
+        c = rep_prep._group_law_combination_index(
+            base_rep.operations[l].antiunitary,
+            base_rep.operations[r].antiunitary,
+        )
+        oracle_target_res[c] = max(oracle_target_res[c], maximum(abs, L * R - fac .* P))
+    end
+    @test maximum(abs, collect(report_full.target_group_law_residuals) .- oracle_target_res) <=
+          1.0e-14
+
+    # 4. NaN propagation helpers never swallow NaN.
+    @test rep_prep._rep_strict_exceeds(NaN, 0.0)
+    @test !rep_prep._rep_strict_exceeds(1.0, NaN)
+    @test isnan(rep_prep._rep_strict_max(0.0, NaN))
+    @test isnan(rep_prep._rep_max_abs_diff_identity(ComplexF64[1.0 NaN; 0.0 1.0]))
+    @test isnan(wf._workflow_max_abs_diff_identity(ComplexF64[1.0 NaN; 0.0 1.0]))
+
+    # 5. In-place HDF5 sewing readback preserves non-symmetric complex entries bit-for-bit.
+    mktempdir() do dir
+        h5_path = joinpath(dir, "nonsym_rep.h5")
+        asym = copy(base_sewing)
+        theta_rot = ComplexF64[0.0 cis(0.4); -cis(0.4) 0.0]
+        asym[:, :, 2, 1] .= theta_rot
+        asym[:, :, 2, 2] .= theta_rot
+        asym_rep = sf.BandRepresentation(
+            "1.0",
+            :synthetic,
+            base_rep.spinor,
+            base_rep.real_lattice,
+            base_rep.reciprocal_lattice,
+            base_rep.mp_grid,
+            base_rep.kpoints_fractional,
+            base_rep.energies_ev,
+            base_rep.operations,
+            base_rep.kpoint_map,
+            base_rep.reciprocal_shifts,
+            asym,
+            base_rep.band_block_labels,
+            base_rep.irreducible_indices,
+            base_rep.full_to_irreducible,
+            base_rep.full_to_operation;
+            conventions = merge(
+                base_rep.conventions,
+                Dict(
+                    "requested_wannierization_mode" => "symmetry_adapted",
+                    "effective_wannierization_mode" => "symmetry_adapted",
+                    "representation_source" => "provided",
+                    "symmetry_constraints_applied" => "true",
+                    "authoritative_hamiltonian" => "native_dft",
+                    "authoritative_hamiltonian_sha256" => "LEGACY_NATIVE_DFT",
+                    "wavefunction_gauge_backend" => "native_eigenstate",
+                    "wavefunction_gauge_definition" => "NOT_APPLICABLE",
+                    "sewing_backend" => "coefficient_mapping",
+                    "content_authentication" => "NOT_PERFORMED",
+                    "global_production_eligible" => "false",
+                ),
+            ),
+        )
+        compat = REPRESENTATION_WANNIERIZATION.validate_band_representation_compatibility(asym_rep)
+        @test compat.passed
+        written_path = sf.write_band_representation_hdf5(
+            h5_path,
+            asym_rep,
+            compat;
+            content_authentication = false,
+        )
+        loaded = sf.read_band_representation_hdf5(written_path; content_authentication = false)
+        @test loaded.sewing_matrices == asym
+        @test reinterpret(UInt64, vec(loaded.sewing_matrices)) == reinterpret(UInt64, vec(asym))
+    end
+end

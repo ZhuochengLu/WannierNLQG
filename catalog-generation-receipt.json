@@ -15,7 +15,7 @@
             "get_magnetic_symmetry_from_database",
             "spg_get_pointgroup"
         ],
-        "generator_sha256": "1bcb544b6293beb8cd3c44f0b8e88bb9ef6c78f7f4102e9de518df46ee7361cd",
+        "generator_sha256": "eb59c4a6f1fc9f9a997cfb1b1ba8194f6c20bc23b6174ba852b75413f6f1c1c4",
         "canonicalization_sha256": "4570b2df131e7983d6c44a78e825edafd26d4298d1ac42b150cf5fd839d1a336",
         "specification_sha256": "01bd5b3882d0cf965c8000563208206c238a723288bc1591d9874af9eead62a4"
     },
@@ -77,7 +77,7 @@
         }
     },
     "outputs": {
-        "generated_source": "src/SymmetryFoundation/GeneratedMagneticPointGroupCatalog.jl",
+        "generated_source": "lib/WannierNLQGBase/src/SymmetryFoundation/GeneratedMagneticPointGroupCatalog.jl",
         "generated_source_sha256": "9b8dfda700f436283c0132c6f8c1a877960606eda0d5585aef3a9e09d3a91a34",
         "display_catalog_sha256": "4ac72113a12da0557105b3d0689d30e623c3ce6b0bcba52dc2c1cb355946290e"
     }

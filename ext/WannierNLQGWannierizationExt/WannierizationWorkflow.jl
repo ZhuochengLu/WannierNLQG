@@ -46,153 +46,6 @@ function _read_wavefunction_gauge_source(
     )
 end
 
-# Read a fresh-process-verifiable star-gauge artifact without rereading native WFC arrays.
-function _read_wavefunction_gauge_source(
-    source::AbstractWavefunctionSource,
-    sewing_backend::AbstractBandSewingBackend,
-    backend::StarCovariantPAWGauge,
-    authority::AbstractAuthoritativeHamiltonian,
-    gauge_hdf5;
-    construction_policy::Symbol = :standard,
-)
-    sewing_backend isa AugmentationAwareSewing ||
-        throw(ArgumentError("WAVEFUNCTION_GAUGE_BACKEND_MISMATCH"))
-    gauge_hdf5 === nothing && throw(ArgumentError("WAVEFUNCTION_GAUGE_ARTIFACT_REQUIRED"))
-    validate_ordinary_construction_policy(construction_policy)
-    restored = read_star_covariant_paw_gauge_hdf5(
-        something(gauge_hdf5);
-        require_pass = false,
-        construction_policy = :standard,
-        source,
-    )
-    validate_star_gauge_source_identity(source, restored.payload)
-    recorded_correction =
-        get(restored.payload.source_metadata, "discrete_hamiltonian_correction", "none")
-    recorded_correction == discrete_hamiltonian_correction_key(backend.hamiltonian_correction) ||
-        throw(ArgumentError("WAVEFUNCTION_GAUGE_BACKEND_MISMATCH: correction policy differs"))
-    expected_correction_sha = star_hamiltonian_correction_definition(backend.hamiltonian_correction)
-    get(restored.payload.input_sha256, "DISCRETE_HAMILTONIAN_CORRECTION_DEFINITION", "MISSING") ==
-    expected_correction_sha ||
-        throw(ArgumentError("WAVEFUNCTION_GAUGE_ARTIFACT_MISMATCH: correction digest differs"))
-    recorded_authority =
-        get(restored.payload.source_metadata, "authoritative_hamiltonian", "native_dft")
-    expected_authority = authoritative_hamiltonian_key(authority)
-    recorded_authority == expected_authority || throw(
-        ArgumentError(
-            "HAMILTONIAN_REFERENCE_MISMATCH: requested $(expected_authority), artifact records $(recorded_authority)",
-        ),
-    )
-    get(restored.payload.input_sha256, "AUTHORITATIVE_HAMILTONIAN_SHA256", "MISSING") ==
-    star_authoritative_hamiltonian_definition(authority) ||
-        throw(ArgumentError("HAMILTONIAN_REFERENCE_MISMATCH: authority digest differs"))
-    qualification_metadata = Dict(
-        key => value for (key, value) in restored.payload.source_metadata if
-        startswith(key, "block_partition_") ||
-        startswith(key, "controlled_symmetrization_") ||
-        startswith(key, "energy_shift_") ||
-        startswith(key, "target_") ||
-        startswith(key, "target_contract_") ||
-        startswith(key, "target_scope_") ||
-        startswith(key, "parent_audit_") ||
-        startswith(key, "outer_") ||
-        startswith(key, "frozen_") ||
-        key in (
-            "maximum_energy_shift_audit_reference_ev",
-            "rms_energy_shift_audit_reference_ev",
-            "target_energy_shift_audit_status",
-            "symmetrized_parent_energy_shift_audit_status",
-            "residual_gate_phase",
-            "raw_preflight_diagnostic_status",
-            "native_difference_qualification",
-            "native_difference_audit_status",
-            "qualification_scope",
-            "target_anchor",
-            "target_complement_completion",
-            "target_complement_max_element_ev",
-            "auxiliary_parent_qualification",
-            "symmetrized_dft_hamiltonian_status",
-            "auxiliary_parent_audit_status",
-            "target_scope_production_eligible",
-        ) ||
-        key == "discrete_hamiltonian_correction" ||
-        startswith(key, "authoritative_") ||
-        key in (
-            "native_fidelity_scope",
-            "global_production_eligible",
-            "symmetrized_dft_hamiltonian_is_pure_gauge",
-        )
-    )
-    # Carry the complete policies already validated on the actual gauge. These
-    # are canonical mathematical values, not retired authentication digests.
-    block_parameters = Dict(
-        key=>value for (key, value) in restored.payload.source_metadata if
-        (startswith(key, "block_partition_") && !endswith(key, "_definition")) ||
-        startswith(key, "far_") ||
-        startswith(key, "cancellation_") ||
-        key in ("pre_gauge_far_cumulative_mode", "post_gauge_hamiltonian_covariance_policy")
-    )
-    block_definition = restored.payload.input_sha256["BLOCK_PARTITION_POLICY_DEFINITION"]
-    merge!(qualification_metadata, block_parameters)
-    merge!(
-        qualification_metadata,
-        _star_hamiltonian_correction_metadata(backend.hamiltonian_correction),
-    )
-    qualification_metadata["block_partition_policy_definition"] = block_definition
-    qualification_metadata["discrete_hamiltonian_correction_definition"] = expected_correction_sha
-    qualification_metadata["quality_review_recommended"] = string(
-        any(
-            pair ->
-                startswith(first(pair), "construction_") &&
-                endswith(first(pair), "_failed") &&
-                isfinite(last(pair)) &&
-                last(pair) > 0,
-            pairs(restored.payload.maxima),
-        ),
-    )
-    native_residual = get(
-        restored.payload.maxima,
-        "native_fidelity_projected_eigen_residual_ev",
-        get(restored.payload.maxima, "projected_eigen_residual_ev", Inf),
-    )
-    qualification_metadata["native_fidelity_residual_ev"] = string(native_residual)
-    qualification_metadata["native_fidelity_reference_ev"] =
-        string(backend.thresholds.projected_eigen_residual_ev)
-    if !isfinite(native_residual) ||
-       native_residual > backend.thresholds.projected_eigen_residual_ev
-        @warn "Native fidelity residual is unavailable or exceeds its reference" residual_ev=native_residual reference_ev=backend.thresholds.projected_eigen_residual_ev
-    end
-    # Keep concrete calculation diagnostics; do not export qualification labels.
-    for key in (
-        "production_eligible",
-        "scoped_production_eligible",
-        "target_scope_production_eligible",
-        "global_production_eligible",
-        "symmetrized_dft_hamiltonian_status",
-        "native_fidelity_status",
-    )
-        pop!(qualification_metadata, key, nothing)
-    end
-    begin
-        qualification_metadata["construction_gauge_metrics_json"] = JSON3.write(
-            Dict(
-                key => value for (key, value) in restored.payload.maxima if
-                startswith(key, "construction_") && isfinite(value)
-            ),
-        )
-    end
-    return (
-        native = restored.payload.native,
-        strict_metric = restored.payload.metric,
-        artifact_sha256 = restored.band_frame_contract === nothing ?
-                          throw(ArgumentError("WAVEFUNCTION_GAUGE_COMPLETE_FRAME_REQUIRED")) :
-                          restored.band_frame_contract.contract_definition,
-        gauge_reference = IO.scientific_source_collection_definition(
-            Dict("GAUGE"=>abspath(something(gauge_hdf5))),
-        ),
-        block_partition_metadata = qualification_metadata,
-    )
-end
-
 # Prevent a supplied representation, Z/U state, or checkpoint from changing backend identity.
 function _validate_sewing_backend_identity(
     backend::AbstractBandSewingBackend,
@@ -246,36 +99,6 @@ function _validate_wavefunction_gauge_identity(
             "representation records $(recorded)",
         ),
     )
-    if backend isa StarCovariantPAWGauge
-        allowed_schema =
-            backend.hamiltonian_correction isa FarBandCovarianceCorrection ?
-            ("1.0", "1.9", "1.10", "1.11", "1.12", "1.13", "1.14", "1.15", "1.16", "1.17") :
-            ("1.0", "1.8", "1.9", "1.15", "1.16", "1.17")
-        representation.schema_version in allowed_schema || throw(
-            ArgumentError(
-                "WAVEFUNCTION_GAUGE_BACKEND_MISMATCH: correction policy is incompatible with representation schema $(representation.schema_version)",
-            ),
-        )
-        haskey(representation.input_definitions, "wavefunction_gauge") || throw(
-            ArgumentError(
-                "WAVEFUNCTION_GAUGE_COMPLETE_REFERENCE_REQUIRED: explicit regeneration or migration required",
-            ),
-        )
-        IO.validate_scientific_source_collection(
-            Dict("GAUGE"=>abspath(something(gauge_hdf5))),
-            representation.input_definitions["wavefunction_gauge"],
-        )
-        restored = read_star_covariant_paw_gauge_hdf5(something(gauge_hdf5))
-        restored.band_frame_contract === nothing &&
-            throw(ArgumentError("WAVEFUNCTION_GAUGE_COMPLETE_FRAME_REQUIRED"))
-        expected_sha = restored.band_frame_contract.contract_definition
-        get(representation.conventions, "wavefunction_gauge_definition", "MISSING") ==
-        expected_sha || throw(ArgumentError("WAVEFUNCTION_GAUGE_ARTIFACT_MISMATCH"))
-        expected_correction = discrete_hamiltonian_correction_key(backend.hamiltonian_correction)
-        get(representation.conventions, "discrete_hamiltonian_correction", "none") ==
-        expected_correction ||
-            throw(ArgumentError("WAVEFUNCTION_GAUGE_BACKEND_MISMATCH: correction identity differs"))
-    end
     return nothing
 end
 
@@ -291,13 +114,6 @@ function _validate_authoritative_hamiltonian_identity(
             "HAMILTONIAN_REFERENCE_MISMATCH: requested $(expected), representation records $(recorded)",
         ),
     )
-    authority isa SymmetrizedDFTHamiltonian &&
-        !(representation.schema_version in ("1.0", "1.16", "1.17")) &&
-        throw(
-            ArgumentError(
-                "HAMILTONIAN_REFERENCE_MISMATCH: SymmetrizedDFTHamiltonian target authority requires a complete public 1.0 or internal target contract",
-            ),
-        )
     return nothing
 end
 
@@ -313,8 +129,6 @@ function _representation_with_wavefunction_gauge(
     references=copy(representation.input_definitions)
     if gauge_reference !== nothing
         references["wavefunction_gauge"]=gauge_reference
-    elseif backend isa StarCovariantPAWGauge
-        throw(ArgumentError("WAVEFUNCTION_GAUGE_COMPLETE_REFERENCE_REQUIRED"))
     end
     conventions = Dict{String, String}(representation.conventions)
     conventions["wavefunction_gauge_backend"] = wavefunction_gauge_backend_key(backend)
@@ -329,7 +143,7 @@ function _representation_with_wavefunction_gauge(
         Dict(string(key) => string(value) for (key, value) in block_partition_metadata),
     )
     return BandRepresentation(
-        authority isa SymmetrizedDFTHamiltonian ? "1.16" : "1.9",
+        "1.9",
         representation.source_code,
         representation.spinor,
         representation.real_lattice,
@@ -348,6 +162,7 @@ function _representation_with_wavefunction_gauge(
         conventions,
         input_sha256 = representation.input_sha256,
         input_definitions = references,
+        copy_arrays = false,
     )
 end
 
@@ -487,88 +302,6 @@ function _config_with_compatibility_policy(config::WannierizationConfig, policy:
     return replace_wannierization_config(config; input = (compatibility_policy = policy,))
 end
 
-# Complete native VASP PAW matrices into the same sealed star gauge used by
-# the representation.  This uses the package-wide band-column convention
-# A'_k=R_k^dagger A_k and M'_{k,b}=R_k^dagger M_{k,b}R_{k+b}; it is the same
-# convention as `star_transform_sewing_gauge` and the completed QE path.
-function _validate_square_star_gauge_rotations(rotations, parent_bands::Int, parent_kpoints::Int)
-    size(rotations) == (parent_bands, parent_bands, parent_kpoints) || throw(
-        ArgumentError(
-            "PAW_PROPAGATION_IMPLEMENTATION_HOLD: star-gauge rotations have size " *
-            "$(size(rotations)); expected ($(parent_bands), $(parent_bands), $(parent_kpoints))",
-        ),
-    )
-    all(isfinite, rotations) ||
-        throw(ArgumentError("PAW_PROPAGATION_IMPLEMENTATION_HOLD: non-finite star rotations"))
-    return Array{ComplexF64, 3}(rotations)
-end
-
-"""Complete native VASP PAW matrices in the sealed representation star gauge."""
-function _complete_native_vasp_paw_matrices_in_star_gauge(
-    config::WannierizationConfig,
-    native_source::NativeVASPPAWMatrices,
-    result::VASPPAWMatrixElementResult,
-)
-    config.input.wavefunction_gauge_backend isa StarCovariantPAWGauge || return nothing
-    config.input.wavefunction_gauge_hdf5 === nothing &&
-        throw(ArgumentError("WAVEFUNCTION_GAUGE_ARTIFACT_REQUIRED"))
-    gauge_file = abspath(something(config.input.wavefunction_gauge_hdf5))
-    restored = read_star_covariant_paw_gauge_hdf5(
-        gauge_file;
-        require_pass = false,
-        construction_policy = config.input.construction_policy,
-        source = config.input.source,
-    )
-    rotations = restored.payload.rotations
-    parent_bands = result.mmn.num_bands
-    parent_kpoints = result.mmn.num_kpts
-    rotations = _validate_square_star_gauge_rotations(rotations, parent_bands, parent_kpoints)
-    rotated_mmn = star_rotate_parent_mmn(result.mmn, rotations)
-    rotated_amn = star_rotate_parent_amn(result.solver_amn, rotations)
-    completed_dir = joinpath(native_source.artifact_dir, "completed", "symmetry-gauge")
-    mkpath(completed_dir)
-    mmn_file = IO.write_wannier_mmn(
-        joinpath(completed_dir, "native_paw.symmetry_gauge.mmn"),
-        rotated_mmn;
-        comment = "Native VASP PAW MMN completed in sealed star gauge",
-    )
-    amn_file = IO.write_wannier_amn(
-        joinpath(completed_dir, "native_paw.symmetry_gauge.sawf.amn"),
-        rotated_amn;
-        comment = "Native VASP PAW solver AMN completed in sealed star gauge",
-    )
-    mmn_readback = IO.read_wannier_mmn(mmn_file)
-    amn_readback = IO.read_wannier_amn(amn_file)
-    maximum(abs, mmn_readback.data - rotated_mmn.data) <= 5.0e-15 || throw(
-        ArgumentError("PAW_PROPAGATION_IMPLEMENTATION_HOLD: symmetry-gauge MMN readback differs"),
-    )
-    maximum(abs, amn_readback.data - rotated_amn.data) <= 5.0e-15 || throw(
-        ArgumentError("PAW_PROPAGATION_IMPLEMENTATION_HOLD: symmetry-gauge AMN readback differs"),
-    )
-    provenance_file = joinpath(completed_dir, "native_paw.symmetry_gauge.provenance.h5")
-    HDF5.enable_complex_support()
-    atomic_hdf5_write(provenance_file) do temporary
-        HDF5.h5open(temporary, "w") do handle
-            attributes = HDF5.attributes(handle)
-            attributes["schema"] = "WannierNLQG.native_vasp_paw_symmetry_gauge"
-            attributes["schema_version"] = "2.0"
-            attributes["content_authentication"] = "NOT_PERFORMED"
-            attributes["gauge_file"] = gauge_file
-            attributes["rotation_convention"] = "A'=R_k^dagger*A;M'=R_k^dagger*M*R_kplusb"
-            attributes["parent_band_count"] = parent_bands
-            attributes["kpoint_count"] = parent_kpoints
-            handle["native_to_completed_rotations"] = rotations
-        end
-    end
-    return (
-        mmn = mmn_readback,
-        amn = amn_readback,
-        mmn_file,
-        amn_file,
-        provenance_file = abspath(provenance_file),
-    )
-end
-
 # Derive the native-VASP matrix-element authority from the exact solver windows.
 function _native_vasp_paw_qualification_contract(config::WannierizationConfig)
     generated = Wannierization.uses_generated_native_eigenvalues(config.input)
@@ -593,11 +326,7 @@ function _native_vasp_paw_qualification_contract(config::WannierizationConfig)
         "parent_audit_policy" => "audit_only",
         "target_leakage_semantics" => TARGET_LEAKAGE_WEIGHT_SEMANTICS,
         "target_leakage_formula_definition" => TARGET_LEAKAGE_WEIGHT_FORMULA_DEFINITION,
-        "target_leakage_threshold" => repr(
-            config.input.wavefunction_gauge_backend isa StarCovariantPAWGauge ?
-            config.input.wavefunction_gauge_backend.thresholds.target_leakage_weight :
-            5.0e-6,
-        ),
+        "target_leakage_threshold" => repr(5.0e-6),
         "outer_min_ev" => string(config.input.outer_min_ev),
         "outer_max_ev" => string(config.input.outer_max_ev),
         "frozen_min_ev" => string(config.input.frozen_min_ev),
@@ -611,6 +340,88 @@ function _native_vasp_paw_qualification_contract(config::WannierizationConfig)
     # objects; no digest-only source certificate is generated for this workflow.
     input_sha256 = Dict{String, String}()
     return (; scope, metadata, input_sha256)
+end
+
+# Derive native PAW PDWF qualification contract directly from finalized raw-AMN PDWF masks
+# (with band_block_labels auto-expansion disabled) so PAW qualification, provenance HDF5,
+# representation, solver, and checkpoint all bind to one identical finalized mask set.
+function _native_vasp_pdwf_qualification_contract(
+    config::WannierizationConfig,
+    eig::IO.WannierEIG,
+    raw_amn,
+)
+    pdwf = resolve_pdwf_config_windows(config, eig, raw_amn)
+    scope = BandRepresentationQualificationScope(
+        BitMatrix(hcat(pdwf.outer_masks...)),
+        BitMatrix(hcat(pdwf.frozen_masks...));
+        content_authentication = false,
+    )
+    metadata = Dict(
+        "target_authority" => "outer_window",
+        "parent_audit_policy" => "audit_only",
+        "target_leakage_semantics" => TARGET_LEAKAGE_WEIGHT_SEMANTICS,
+        "target_leakage_formula_definition" => TARGET_LEAKAGE_WEIGHT_FORMULA_DEFINITION,
+        "target_leakage_threshold" => repr(5.0e-6),
+        "outer_min_ev" => string(config.input.outer_min_ev),
+        "outer_max_ev" => string(config.input.outer_max_ev),
+        "frozen_min_ev" => string(config.input.frozen_min_ev),
+        "frozen_max_ev" => string(config.input.frozen_max_ev),
+        "degeneracy_tolerance_ev" => string(config.input.degeneracy_tolerance_ev),
+        "window_closure" => "projectability_disentanglement_no_block_expansion",
+        "pdwf_threshold_mode" => String(pdwf.resolution.mode),
+        "pdwf_dis_proj_min" =>
+            pdwf.resolution.dis_proj_min === nothing ? "NONE" : repr(pdwf.resolution.dis_proj_min),
+        "pdwf_dis_proj_max" =>
+            pdwf.resolution.dis_proj_max === nothing ? "NONE" : repr(pdwf.resolution.dis_proj_max),
+        "content_authentication" => "NOT_PERFORMED",
+        "geometry_input_definition" => _geometry_input_definition(config.input),
+    )
+    return scope, metadata
+end
+
+# Compare an external file-topology EIG with native wavefunction eigenvalues before PDWF window selection.
+function _validate_file_topology_qe_eig(
+    eig::IO.WannierEIG,
+    native_energies::AbstractMatrix{<:Real};
+    tolerance_ev::Float64 = 1.0e-5,
+)
+    size(eig.data) == size(native_energies) || throw(
+        ArgumentError(
+            "NATIVE_QE_EIG_DIMENSION_MISMATCH: supplied EIG $(size(eig.data)) disagrees with native eigenvalues $(size(native_energies))",
+        ),
+    )
+    for kpoint in axes(eig.data, 2), band in axes(eig.data, 1)
+        raw_ev = Float64(native_energies[band, kpoint])
+        ext_ev = Float64(eig.data[band, kpoint])
+        isfinite(raw_ev) && isfinite(ext_ev) && abs(raw_ev - ext_ev) <= tolerance_ev || throw(
+            ArgumentError(
+                "NATIVE_QE_EIG_SOURCE_MISMATCH: supplied EIG disagrees with native eigenvalues at kpoint=$(kpoint) band=$(band) (supplied=$(ext_ev), native=$(raw_ev))",
+            ),
+        )
+    end
+    return nothing
+end
+
+# Extract ordered native eigenvalues (eV) from a loaded wavefunction source.
+function _native_source_energies_matrix(native)
+    nk = length(native.kpoints)
+    nk > 0 || throw(
+        ArgumentError(
+            "NATIVE_QE_EIG_DIMENSION_MISMATCH: native wavefunction source has no k-points",
+        ),
+    )
+    nb = length(SymmetryFoundation.native_point_metadata(native, 1).energies_ev)
+    energies = Matrix{Float64}(undef, nb, nk)
+    for kpoint in 1:nk
+        ev = SymmetryFoundation.native_point_metadata(native, kpoint).energies_ev
+        length(ev) == nb || throw(
+            ArgumentError(
+                "NATIVE_QE_EIG_DIMENSION_MISMATCH: inconsistent band count at kpoint=$(kpoint)",
+            ),
+        )
+        energies[:, kpoint] .= Float64.(ev)
+    end
+    return energies
 end
 
 # Fail-stop only on the authoritative target result; parent audit text is inert.
@@ -813,14 +624,21 @@ end
 
 """Stream complete source bytes with framing and unchanged-source observations."""
 function _write_native_acceptance_inputs(stream, config, basis, files)
+    is_pdwf = pdwf_enabled(config)
+    omitted_fields =
+        is_pdwf ? (:preparation_execution,) :
+        (:preparation_execution, :dis_proj_min, :dis_proj_max, :dis_proj_auto)
     fields = [
         (name, getfield(config.input, name)) for
-        name in fieldnames(typeof(config.input)) if name != :preparation_execution
+        name in fieldnames(typeof(config.input)) if !(name in omitted_fields)
     ]
+    schema_tag =
+        is_pdwf ? "wanniernlqg.native-acceptance-input/2+pdwf-scope/1" :
+        "wanniernlqg.native-acceptance-input/2"
     IO.write_native_definition_value(
         stream,
         (
-            "wanniernlqg.native-acceptance-input/2",
+            schema_tag,
             _native_acceptance_value(fields),
             WannierProjection.projection_basis_input_values(basis),
         ),
@@ -867,6 +685,127 @@ function _validate_native_resolved_values(resolved)
     resolved.amn === nothing ||
         all(isfinite, resolved.amn) ||
         throw(ArgumentError("ACCEPTED_MATRIX_NONFINITE"))
+    hasproperty(resolved, :raw_amn) &&
+        resolved.raw_amn !== nothing &&
+        !all(isfinite, resolved.raw_amn) &&
+        throw(ArgumentError("ACCEPTED_MATRIX_NONFINITE"))
+    return nothing
+end
+
+# Read fixed-width HDF5 string attributes safely even above 1 MB.
+function _read_acceptance_hdf5_string_attr(attributes, key::AbstractString)
+    attribute = attributes[key]
+    datatype = HDF5.datatype(attribute)
+    try
+        width = HDF5.API.h5t_get_size(datatype.id)
+        if width > 1_000_000
+            size(attribute) == () &&
+            HDF5.API.h5t_get_class(datatype.id) == HDF5.API.H5T_STRING &&
+            !HDF5.API.h5t_is_variable_str(datatype.id) || throw(
+                ArgumentError("ACCEPTED_MATRIX_PDWF_QUALIFICATION_MISMATCH: invalid attribute"),
+            )
+            bytes = Vector{UInt8}(undef, Int(width))
+            GC.@preserve bytes HDF5.API.h5a_read(attribute.id, datatype.id, pointer(bytes))
+            while !isempty(bytes) && bytes[end] == 0x00
+                pop!(bytes)
+            end
+            return String(bytes)
+        end
+        return String(read(attribute))
+    finally
+        close(datatype)
+        close(attribute)
+    end
+end
+
+# Verify that a restored PDWF native PAW artifact was qualified with the finalized PDWF dual masks.
+function _validate_restored_pdwf_paw_qualification(resolved, config::WannierizationConfig)
+    pdwf_enabled(config) || return nothing
+    paw_result = resolved.paw_result
+    paw_result === nothing && return nothing
+    eig = if Wannierization.uses_generated_native_eigenvalues(config.input)
+        expected = Wannierization.generated_native_eigenvalue_path(config.input)
+        haskey(paw_result.artifacts, "eig") && abspath(paw_result.artifacts["eig"]) == expected || throw(
+            ArgumentError(
+                "ACCEPTED_MATRIX_PDWF_QUALIFICATION_MISMATCH: missing owned generated EIG artifact",
+            ),
+        )
+        IO.read_wannier_eig(expected)
+    else
+        IO.read_wannier_eig(config.input.eig_file)
+    end
+    raw_amn =
+        hasproperty(resolved, :raw_amn) && resolved.raw_amn !== nothing ? resolved.raw_amn :
+        resolved.amn
+    raw_amn !== nothing || throw(
+        ArgumentError(
+            "ACCEPTED_MATRIX_PDWF_QUALIFICATION_MISMATCH: restored matrix reference lacks raw AMN",
+        ),
+    )
+    pdwf = resolve_pdwf_config_windows(config, eig, raw_amn)
+    expected_outer = BitMatrix(hcat(pdwf.outer_masks...))
+    expected_frozen = BitMatrix(hcat(pdwf.frozen_masks...))
+    expected_outer_def = SymmetryFoundation.qualification_mask_definition(expected_outer)
+    expected_frozen_def = SymmetryFoundation.qualification_mask_definition(expected_frozen)
+    haskey(paw_result.artifacts, "provenance_hdf5") &&
+    isfile(paw_result.artifacts["provenance_hdf5"]) || throw(
+        ArgumentError(
+            "ACCEPTED_MATRIX_PDWF_QUALIFICATION_MISMATCH: restored PAW provenance HDF5 is missing",
+        ),
+    )
+    HDF5.h5open(paw_result.artifacts["provenance_hdf5"], "r") do handle
+        haskey(handle, "qualification_scope") || throw(
+            ArgumentError(
+                "ACCEPTED_MATRIX_PDWF_QUALIFICATION_MISMATCH: restored PAW provenance lacks qualification_scope",
+            ),
+        )
+        top_attrs = HDF5.attributes(handle)
+        authority = if haskey(top_attrs, "target_authority")
+            _read_acceptance_hdf5_string_attr(top_attrs, "target_authority")
+        elseif haskey(top_attrs, "qualification_authority")
+            _read_acceptance_hdf5_string_attr(top_attrs, "qualification_authority")
+        else
+            ""
+        end
+        parent_policy =
+            haskey(top_attrs, "parent_audit_policy") ?
+            _read_acceptance_hdf5_string_attr(top_attrs, "parent_audit_policy") : ""
+        authority == "outer_window" && parent_policy == "audit_only" || throw(
+            ArgumentError(
+                "ACCEPTED_MATRIX_PDWF_QUALIFICATION_MISMATCH: restored PAW provenance has incompatible target_authority=$(authority) or parent_audit_policy=$(parent_policy)",
+            ),
+        )
+        scope_group = handle["qualification_scope"]
+        scope_attrs = HDF5.attributes(scope_group)
+        haskey(scope_attrs, "outer_mask_definition") &&
+        haskey(scope_attrs, "frozen_mask_definition") &&
+        haskey(scope_group, "outer_mask") &&
+        haskey(scope_group, "frozen_mask") || throw(
+            ArgumentError(
+                "ACCEPTED_MATRIX_PDWF_QUALIFICATION_MISMATCH: restored qualification_scope is incomplete",
+            ),
+        )
+        saved_outer_def = _read_acceptance_hdf5_string_attr(scope_attrs, "outer_mask_definition")
+        saved_frozen_def = _read_acceptance_hdf5_string_attr(scope_attrs, "frozen_mask_definition")
+        saved_outer = BitMatrix(read(scope_group["outer_mask"]) .!= 0)
+        saved_frozen = BitMatrix(read(scope_group["frozen_mask"]) .!= 0)
+        saved_outer_def == expected_outer_def &&
+        saved_frozen_def == expected_frozen_def &&
+        saved_outer == expected_outer &&
+        saved_frozen == expected_frozen || throw(
+            ArgumentError(
+                "ACCEPTED_MATRIX_PDWF_QUALIFICATION_MISMATCH: restored PAW qualification masks disagree with finalized PDWF masks",
+            ),
+        )
+        if haskey(scope_attrs, "window_closure")
+            closure_mode = _read_acceptance_hdf5_string_attr(scope_attrs, "window_closure")
+            closure_mode == "projectability_disentanglement_no_block_expansion" || throw(
+                ArgumentError(
+                    "ACCEPTED_MATRIX_PDWF_QUALIFICATION_MISMATCH: restored PAW provenance recorded incompatible window_closure=$(closure_mode)",
+                ),
+            )
+        end
+    end
     return nothing
 end
 
@@ -898,6 +837,7 @@ function _restore_accepted_matrix_reference(reference, config, basis, files)
         _write_native_acceptance_files(stream, saved.artifacts)
     end
     _validate_native_resolved_values(saved.resolved)
+    _validate_restored_pdwf_paw_qualification(saved.resolved, config)
     return merge(saved.resolved, (accepted_matrix_reference = copy(reference),))
 end
 
@@ -971,9 +911,7 @@ function _resolve_wannier_matrix_elements(
 )
     configured = config.input.matrix_elements
     owned_native = Wannierization.uses_generated_native_eigenvalues(config.input)
-    is_native =
-        configured isa
-        Union{NativeQEPAWMatrices, NativeVASPPAWMatrices, SymmetryCompletedQEPAWMatrices}
+    is_native = configured isa Union{NativeQEPAWMatrices, NativeVASPPAWMatrices}
     if is_native && accepted_result !== nothing
         haskey(accepted_result.input_summary, "native_matrix_acceptance_json") ||
             throw(ArgumentError("NATIVE_RESTART_ACTUAL_INPUTS_REQUIRED"))
@@ -1025,6 +963,7 @@ function _generate_or_read_wannier_matrix_elements(
         return (
             mmn = IO.read_wannier_mmn(config.input.mmn_file),
             amn = nothing,
+            raw_amn = nothing,
             mmn_file = config.input.mmn_file,
             amn_file = nothing,
             raw_amn_file = nothing,
@@ -1035,47 +974,17 @@ function _generate_or_read_wannier_matrix_elements(
     elseif configured isa ExternalOverlapProjectionMatrices
         external = configured::ExternalOverlapProjectionMatrices
         _validate_amn_projection_contract(external.amn_file, basis)
+        amn_data = read_wannier_amn(external.amn_file)
         return (
             mmn = IO.read_wannier_mmn(external.mmn_file),
-            amn = read_wannier_amn(external.amn_file),
+            amn = amn_data,
+            raw_amn = amn_data,
             mmn_file = external.mmn_file,
             amn_file = external.amn_file,
             raw_amn_file = nothing,
             source_kind = "external_overlap_projection",
             paw_result = nothing,
             gauge_provenance_file = nothing,
-        )
-    end
-
-    if configured isa SymmetryCompletedQEPAWMatrices
-        completed_source = configured::SymmetryCompletedQEPAWMatrices
-        config.input.source isa QuantumEspressoWavefunctionSource || throw(
-            ArgumentError(
-                "QE_AUGMENTATION_METRIC_REQUIRED: completed QE matrices require a QE source",
-            ),
-        )
-        result = generate_symmetry_completed_qe_paw_matrix_elements(
-            config.input.source::QuantumEspressoWavefunctionSource,
-            completed_source.gauge_hdf5,
-            completed_source.nnkp_file;
-            artifact_dir = completed_source.artifact_dir,
-            thresholds = completed_source.thresholds,
-            qualification_mode = :standard,
-        )
-        _require_native_qe_paw_qualification(
-            result;
-            construction_policy = config.input.construction_policy,
-            propagation_identity = true,
-        )
-        return (
-            mmn = result.mmn,
-            amn = result.amn.data,
-            mmn_file = result.artifacts["mmn"],
-            amn_file = result.artifacts["amn"],
-            raw_amn_file = result.artifacts["amn"],
-            source_kind = "symmetry_completed_qe_paw_STANDARD",
-            paw_result = result,
-            gauge_provenance_file = get(result.artifacts, "provenance_hdf5", nothing),
         )
     end
 
@@ -1110,6 +1019,34 @@ function _generate_or_read_wannier_matrix_elements(
             ) || throw(ArgumentError("NATIVE_GEOMETRY_SOURCE_DRIFT"))
         end
         mkpath(native_source.artifact_dir)
+        is_pdwf_qe = pdwf_enabled(config)
+        pdwf_amn_path =
+            is_pdwf_qe ? joinpath(native_source.artifact_dir, "native_qe_paw.pdwf.amn") : nothing
+        qe_generated_eig = Wannierization.uses_generated_native_eigenvalues(config.input)
+        qe_supplied_eig =
+            is_pdwf_qe && !qe_generated_eig ? IO.read_wannier_eig(config.input.eig_file) : nothing
+        qe_pdwf_scope_builder = if is_pdwf_qe
+            (raw_pdwf_amn, native_energies) -> begin
+                eig_for_scope = if qe_generated_eig
+                    IO.WannierEIG(
+                        size(native_energies, 1),
+                        size(native_energies, 2),
+                        Matrix{Float64}(native_energies),
+                    )
+                else
+                    _validate_file_topology_qe_eig(something(qe_supplied_eig), native_energies)
+                    something(qe_supplied_eig)
+                end
+                pdwf = resolve_pdwf_config_windows(config, eig_for_scope, raw_pdwf_amn)
+                BandRepresentationQualificationScope(
+                    BitMatrix(hcat(pdwf.outer_masks...)),
+                    BitMatrix(hcat(pdwf.frozen_masks...));
+                    content_authentication = false,
+                )
+            end
+        else
+            nothing
+        end
         result = generate_qe_paw_matrix_elements(
             config.input.source::QuantumEspressoWavefunctionSource,
             native_source.topology === nothing ? something(native_source.nnkp_file) :
@@ -1119,17 +1056,21 @@ function _generate_or_read_wannier_matrix_elements(
             oracle_amn_file = native_source.oracle_amn_file,
             thresholds = native_source.thresholds,
             require_oracle = native_source.require_oracle,
+            pdwf_amn_path = pdwf_amn_path,
+            pdwf_scope_builder = qe_pdwf_scope_builder,
         )
         _require_native_qe_paw_qualification(
             result;
             construction_policy = config.input.construction_policy,
         )
+        raw_amn_data = pdwf_amn_path === nothing ? result.amn.data : read_wannier_amn(pdwf_amn_path)
         return (
             mmn = result.mmn,
             amn = result.amn.data,
+            raw_amn = raw_amn_data,
             mmn_file = result.artifacts["mmn"],
             amn_file = result.artifacts["amn"],
-            raw_amn_file = result.artifacts["amn"],
+            raw_amn_file = pdwf_amn_path === nothing ? result.artifacts["amn"] : pdwf_amn_path,
             source_kind = "native_qe_paw",
             paw_result = result,
             gauge_provenance_file = nothing,
@@ -1144,7 +1085,33 @@ function _generate_or_read_wannier_matrix_elements(
     raw_amn_file = joinpath(native_source.artifact_dir, "native_paw.amn")
     amn_file = joinpath(native_source.artifact_dir, "native_paw.wannierization.amn")
     provenance_file = joinpath(native_source.artifact_dir, "native_paw.provenance.h5")
-    qualification = _native_vasp_paw_qualification_contract(config)
+    is_pdwf_vasp = pdwf_enabled(config)
+    vasp_qualification_scope = nothing
+    vasp_qualification_metadata = Dict{String, String}()
+    vasp_qualification_input_definitions = Dict{String, String}()
+    vasp_pdwf_scope_builder = nothing
+    if is_pdwf_vasp
+        vasp_generated_eig = Wannierization.uses_generated_native_eigenvalues(config.input)
+        vasp_eig = if vasp_generated_eig
+            meta_v = Wannierization.native_vasp_wannier_metadata(config.input.source)
+            IO.WannierEIG(
+                size(meta_v.energies_ev, 1),
+                size(meta_v.energies_ev, 2),
+                meta_v.energies_ev,
+            )
+        else
+            loaded_v_eig = IO.read_wannier_eig(config.input.eig_file)
+            _validate_file_topology_vasp_eig_against_source(config, loaded_v_eig)
+            loaded_v_eig
+        end
+        vasp_pdwf_scope_builder =
+            raw_amn -> _native_vasp_pdwf_qualification_contract(config, vasp_eig, raw_amn)
+    else
+        qualification = _native_vasp_paw_qualification_contract(config)
+        vasp_qualification_scope = qualification.scope
+        vasp_qualification_metadata = qualification.metadata
+        vasp_qualification_input_definitions = qualification.input_sha256
+    end
     result = generate_vasp_paw_matrix_elements_impl(
         config.input.source::VASPWavefunctionSource,
         basis,
@@ -1158,25 +1125,26 @@ function _generate_or_read_wannier_matrix_elements(
         oracle_amn_file = native_source.oracle_amn_file,
         thresholds = native_source.thresholds,
         require_oracle = native_source.require_oracle,
-        qualification_scope = qualification.scope,
-        qualification_metadata = qualification.metadata,
-        qualification_input_definitions = qualification.input_sha256,
+        qualification_scope = vasp_qualification_scope,
+        qualification_metadata = vasp_qualification_metadata,
+        qualification_input_definitions = vasp_qualification_input_definitions,
+        pdwf_scope_builder = vasp_pdwf_scope_builder,
     )
     _require_native_vasp_paw_qualification(
         result,
         native_source.thresholds;
         construction_policy = config.input.construction_policy,
     )
-    completed = _complete_native_vasp_paw_matrices_in_star_gauge(config, native_source, result)
     return (
-        mmn = completed === nothing ? result.mmn : completed.mmn,
-        amn = completed === nothing ? result.solver_amn.data : completed.amn.data,
-        mmn_file = completed === nothing ? mmn_file : completed.mmn_file,
-        amn_file = completed === nothing ? amn_file : completed.amn_file,
+        mmn = result.mmn,
+        amn = result.solver_amn.data,
+        raw_amn = result.amn.data,
+        mmn_file = mmn_file,
+        amn_file = amn_file,
         raw_amn_file,
-        source_kind = completed === nothing ? "native_vasp_paw" : "native_vasp_paw_symmetry_gauge",
+        source_kind = "native_vasp_paw",
         paw_result = result,
-        gauge_provenance_file = completed === nothing ? nothing : completed.provenance_file,
+        gauge_provenance_file = nothing,
     )
 end
 
@@ -1187,28 +1155,6 @@ function _operator_oracle_mmn_file(resolved_matrices)
         return String(paw_result.artifacts["mmn"])
     end
     return String(resolved_matrices.mmn_file)
-end
-
-"""Read completed matrices bound to a terminal checkpoint without regenerating them."""
-function _resolve_accepted_operator_matrices(
-    config,
-    basis,
-    checkpoint_file::AbstractString;
-    accepted = nothing,
-)
-    accepted === nothing && (
-        accepted = read_wannierization_checkpoint_hdf5(
-            checkpoint_file;
-            reference_root = config.checkpoint.reference_root,
-        )
-    )
-    accepted.status in (COMPLETED, COMPLETED_WITH_WARNINGS, Wannierization.MAX_ITERATIONS) ||
-        throw(ArgumentError("ACCEPTED_OPERATOR_CHECKPOINT_NOT_TERMINAL"))
-    configured = config.input.matrix_elements
-    configured isa SymmetryCompletedQEPAWMatrices ||
-        throw(ArgumentError("ACCEPTED_OPERATOR_MATRIX_SOURCE_UNSUPPORTED"))
-    validate_ordinary_construction_policy(config.input.construction_policy)
-    return _resolve_wannier_matrix_elements(config, basis; accepted_result = accepted)
 end
 
 """Prepare the shared operator target before any uIu/uHu/sIu/sHu generation."""
@@ -1222,13 +1168,7 @@ function prepare_wannier_operator_target_contract(original_config::Wannierizatio
     eig = generated_eig ? nothing : IO.read_wannier_eig(original_config.input.eig_file)
     basis = _configured_projection_basis(original_config.input)
     config = _config_with_projection_basis(original_config, basis)
-    resolved_matrices =
-        if config.checkpoint.restart_hdf5 !== nothing &&
-           config.input.matrix_elements isa SymmetryCompletedQEPAWMatrices
-            _resolve_accepted_operator_matrices(config, basis, config.checkpoint.restart_hdf5)
-        else
-            _resolve_wannier_matrix_elements(config, basis)
-        end
+    resolved_matrices = _resolve_wannier_matrix_elements(config, basis)
     if generated_eig
         expected = Wannierization.generated_native_eigenvalue_path(config.input)
         resolved_matrices.paw_result !== nothing &&
@@ -1236,12 +1176,29 @@ function prepare_wannier_operator_target_contract(original_config::Wannierizatio
             throw(ArgumentError("owned native generated EIG artifact binding mismatch"))
         eig = IO.read_wannier_eig(expected)
     end
+    precomputed_window_masks = nothing
+    if pdwf_enabled(config)
+        raw_amn =
+            hasproperty(resolved_matrices, :raw_amn) && resolved_matrices.raw_amn !== nothing ?
+            resolved_matrices.raw_amn : resolved_matrices.amn
+        if raw_amn === nothing
+            native_for_pdwf =
+                read_native_source(something(config.input.source); purpose = :physical_overlap)
+            if !generated_eig && config.input.source isa QuantumEspressoWavefunctionSource
+                _validate_file_topology_qe_eig(eig, _native_source_energies_matrix(native_for_pdwf))
+            end
+            raw_amn = generate_amn(native_for_pdwf, basis; normalize_trials = true)
+        end
+        pdwf_resolved = resolve_pdwf_config_windows(config, eig, raw_amn)
+        precomputed_window_masks = (pdwf_resolved.outer_masks, pdwf_resolved.frozen_masks)
+    end
     return wannier_operator_target_contract(
         config,
         eig,
         resolved_matrices.mmn,
         _operator_oracle_mmn_file(resolved_matrices),
-        resolved_matrices.mmn_file,
+        resolved_matrices.mmn_file;
+        precomputed_window_masks,
     )
 end
 
@@ -1276,6 +1233,7 @@ function _representation_with_input_definition(
         ),
         input_sha256 = Dict{String, String}(),
         input_definitions = representation.input_definitions,
+        copy_arrays = false,
     )
 end
 
@@ -1290,6 +1248,7 @@ function _representation_with_mode_contract(
     representation::BandRepresentation,
     config::Union{WannierizationConfig, BandRepresentationPreparationConfig};
     preserve_public_origin_absence::Bool = false,
+    copy_arrays::Bool = true,
 )
     conventions = Dict{String, String}(representation.conventions)
     if !preserve_public_origin_absence
@@ -1324,6 +1283,7 @@ function _representation_with_mode_contract(
         conventions,
         input_sha256 = representation.input_sha256,
         input_definitions = representation.input_definitions,
+        copy_arrays,
     )
 end
 
@@ -1384,13 +1344,8 @@ function _representation_with_target_subspace_contract(
         frozen_min_ev = input.frozen_min_ev,
         frozen_max_ev = input.frozen_max_ev,
         num_wannier = configured_num_wannier(config),
-        scoped_paw_thresholds = input.wavefunction_gauge_backend isa StarCovariantPAWGauge ?
-                                input.wavefunction_gauge_backend.thresholds :
-                                PAWGaugeThresholds(),
-        target_complement_maximum_element_ev = input.authoritative_hamiltonian isa
-                                               SymmetrizedDFTHamiltonian ?
-                                               input.authoritative_hamiltonian.completion.target_complement_max_element_ev :
-                                               5.0e-6,
+        scoped_paw_thresholds = PAWGaugeThresholds(),
+        target_complement_maximum_element_ev = 5.0e-6,
     )
     _validate_existing_target_subspace_contract(representation, qualification_scope, contract)
     conventions = Dict{String, String}(representation.conventions)
@@ -1434,6 +1389,7 @@ function _representation_with_target_subspace_contract(
         conventions,
         input_sha256,
         input_definitions = representation.input_definitions,
+        copy_arrays = false,
     )
 end
 
@@ -1469,23 +1425,10 @@ function _completed_public_band_representation(representation::BandRepresentatio
         conventions = representation.conventions,
         input_sha256 = representation.input_sha256,
         input_definitions = representation.input_definitions,
+        copy_arrays = false,
     )
     SymmetryFoundation.validate_public_band_representation_contract(completed)
     return completed
-end
-
-# Return the maximum sewing-matrix unitarity residual.
-function _maximum_sewing_unitarity_error(representation::BandRepresentation)
-    nb = size(representation.sewing_matrices, 1)
-    identity_matrix = Matrix{ComplexF64}(I, nb, nb)
-    maximum_error = 0.0
-    for kpoint in axes(representation.sewing_matrices, 4),
-        operation in axes(representation.sewing_matrices, 3)
-
-        sewing = @view representation.sewing_matrices[:, :, operation, kpoint]
-        maximum_error = max(maximum_error, maximum(abs, sewing' * sewing - identity_matrix))
-    end
-    return maximum_error
 end
 
 # Check permutation coverage of every full-mesh group action.
@@ -1693,6 +1636,18 @@ function _compatibility_window_masks(
     )
 end
 
+# Return max_ij |gram[i, j] - delta_ij| without allocating an identity matrix, propagating NaN.
+function _workflow_max_abs_diff_identity(gram::AbstractMatrix{ComplexF64})
+    n = size(gram, 1)
+    maximum_value = 0.0
+    @inbounds for j in 1:n, i in 1:n
+        value = abs(gram[i, j] - (i == j ? one(ComplexF64) : zero(ComplexF64)))
+        isnan(value) && return NaN
+        value > maximum_value && (maximum_value = value)
+    end
+    return maximum_value
+end
+
 # Analyze the mapped sewing matrices after construction without changing them.
 function _mapped_representation_raw_diagnostics(
     representation::BandRepresentation,
@@ -1705,23 +1660,39 @@ function _mapped_representation_raw_diagnostics(
     num_bands, num_kpoints = size(representation.energies_ev)
     length(outer_masks) == num_kpoints == length(frozen_masks) ||
         throw(ArgumentError("qualification-mask k-point count is inconsistent"))
+    num_ops = length(representation.operations)
+    full_indices = collect(1:num_bands)
+    outer_indices = [findall(outer_masks[k]) for k in 1:num_kpoints]
+    frozen_indices = [findall(frozen_masks[k]) for k in 1:num_kpoints]
+    outside_indices = [findall(!, outer_masks[k]) for k in 1:num_kpoints]
+    sewing_matrices = representation.sewing_matrices
+    kpoint_map = representation.kpoint_map
+
+    block_buf = Matrix{ComplexF64}(undef, num_bands, num_bands)
+    svd_buf = Matrix{ComplexF64}(undef, num_bands, num_bands)
+    gram_buf = Matrix{ComplexF64}(undef, num_bands, num_bands)
+
     diagnostics = RepresentationRawDiagnostic[]
-    for source_kpoint in 1:num_kpoints, operation_index in eachindex(representation.operations)
-        target_kpoint = representation.kpoint_map[operation_index, source_kpoint]
-        operation = representation.operations[operation_index]
-        for scope in (:full, :outer, :frozen, :outside)
-            source_mask =
-                scope == :full ? trues(num_bands) :
-                scope == :outer ? outer_masks[source_kpoint] :
-                scope == :frozen ? frozen_masks[source_kpoint] : .!outer_masks[source_kpoint]
-            target_mask =
-                scope == :full ? trues(num_bands) :
-                scope == :outer ? outer_masks[target_kpoint] :
-                scope == :frozen ? frozen_masks[target_kpoint] : .!outer_masks[target_kpoint]
-            source_indices = findall(source_mask)
-            target_indices = findall(target_mask)
-            required_rank = min(length(source_indices), length(target_indices))
-            if isempty(source_indices) || isempty(target_indices)
+    sizehint!(diagnostics, 4 * num_kpoints * num_ops)
+    scopes = (:full, :outer, :frozen, :outside)
+    for source_kpoint in 1:num_kpoints, operation_index in 1:num_ops
+        target_kpoint = kpoint_map[operation_index, source_kpoint]
+        antiunitary = representation.operations[operation_index].antiunitary
+        scope_pairs = (
+            (full_indices, full_indices),
+            (outer_indices[source_kpoint], outer_indices[target_kpoint]),
+            (frozen_indices[source_kpoint], frozen_indices[target_kpoint]),
+            (outside_indices[source_kpoint], outside_indices[target_kpoint]),
+        )
+        cached_indices = Vector{Tuple{Vector{Int}, Vector{Int}}}()
+        cached_metrics =
+            Vector{Tuple{Int, Int, Float64, Float64, Float64, Float64, Float64, Float64, Symbol}}()
+        for (scope_pos, scope) in enumerate(scopes)
+            source_indices, target_indices = scope_pairs[scope_pos]
+            n_src = length(source_indices)
+            n_tgt = length(target_indices)
+            required_rank = min(n_src, n_tgt)
+            if n_src == 0 || n_tgt == 0
                 push!(
                     diagnostics,
                     RepresentationRawDiagnostic(
@@ -1729,9 +1700,9 @@ function _mapped_representation_raw_diagnostics(
                         operation_index,
                         source_kpoint,
                         target_kpoint,
-                        operation.antiunitary,
-                        length(source_indices),
-                        length(target_indices),
+                        antiunitary,
+                        n_src,
+                        n_tgt,
                         required_rank,
                         0,
                         0.0,
@@ -1745,25 +1716,100 @@ function _mapped_representation_raw_diagnostics(
                 )
                 continue
             end
-            block = Matrix{ComplexF64}(
-                @view representation.sewing_matrices[
-                    target_indices,
-                    source_indices,
-                    operation_index,
-                    source_kpoint,
-                ]
-            )
+            reused_idx = 0
+            for idx in eachindex(cached_indices)
+                prev_src, prev_tgt = cached_indices[idx]
+                if prev_src == source_indices && prev_tgt == target_indices
+                    reused_idx = idx
+                    break
+                end
+            end
+            if reused_idx != 0
+                (
+                    required_rank_c,
+                    numerical_rank_c,
+                    rank_threshold_c,
+                    min_s_c,
+                    max_s_c,
+                    cond_c,
+                    left_u_c,
+                    right_u_c,
+                    status_c,
+                ) = cached_metrics[reused_idx]
+                push!(
+                    diagnostics,
+                    RepresentationRawDiagnostic(
+                        scope,
+                        operation_index,
+                        source_kpoint,
+                        target_kpoint,
+                        antiunitary,
+                        n_src,
+                        n_tgt,
+                        required_rank_c,
+                        numerical_rank_c,
+                        rank_threshold_c,
+                        min_s_c,
+                        max_s_c,
+                        cond_c,
+                        left_u_c,
+                        right_u_c,
+                        status_c,
+                    ),
+                )
+                continue
+            end
+            block = if n_src == num_bands && n_tgt == num_bands
+                @view sewing_matrices[:, :, operation_index, source_kpoint]
+            else
+                bview = @view block_buf[1:n_tgt, 1:n_src]
+                @inbounds for j in 1:n_src
+                    sj = source_indices[j]
+                    for i in 1:n_tgt
+                        bview[i, j] = sewing_matrices[
+                            target_indices[i],
+                            sj,
+                            operation_index,
+                            source_kpoint,
+                        ]
+                    end
+                end
+                bview
+            end
             all(isfinite, block) ||
                 throw(ArgumentError("NONFINITE_SEWING_BLOCK: required sewing data must be finite"))
-            singular_values = svdvals(block)
+            svd_work = @view svd_buf[1:n_tgt, 1:n_src]
+            copyto!(svd_work, block)
+            singular_values = svdvals!(svd_work)
             all(isfinite, singular_values) ||
                 throw(ArgumentError("NONFINITE_SEWING_SPECTRUM: singular values must be finite"))
             maximum_singular = isempty(singular_values) ? 0.0 : maximum(singular_values)
             minimum_singular = isempty(singular_values) ? 0.0 : minimum(singular_values)
-            rank_threshold = max(size(block)...) * eps(Float64) * max(maximum_singular, 1.0)
+            rank_threshold = max(n_tgt, n_src) * eps(Float64) * max(maximum_singular, 1.0)
             numerical_rank = count(>(rank_threshold), singular_values)
-            left_identity = Matrix{ComplexF64}(I, size(block, 1), size(block, 1))
-            right_identity = Matrix{ComplexF64}(I, size(block, 2), size(block, 2))
+            cond_est = minimum_singular > 0.0 ? maximum_singular / minimum_singular : Inf
+            left_gram = @view gram_buf[1:n_tgt, 1:n_tgt]
+            mul!(left_gram, block, block')
+            left_unitarity = _workflow_max_abs_diff_identity(left_gram)
+            right_gram = @view gram_buf[1:n_src, 1:n_src]
+            mul!(right_gram, block', block)
+            right_unitarity = _workflow_max_abs_diff_identity(right_gram)
+            block_status = n_src == n_tgt ? :REPORT_ONLY : :DIMENSION_MISMATCH
+            push!(cached_indices, (source_indices, target_indices))
+            push!(
+                cached_metrics,
+                (
+                    required_rank,
+                    numerical_rank,
+                    rank_threshold,
+                    minimum_singular,
+                    maximum_singular,
+                    cond_est,
+                    left_unitarity,
+                    right_unitarity,
+                    block_status,
+                ),
+            )
             push!(
                 diagnostics,
                 RepresentationRawDiagnostic(
@@ -1771,19 +1817,18 @@ function _mapped_representation_raw_diagnostics(
                     operation_index,
                     source_kpoint,
                     target_kpoint,
-                    operation.antiunitary,
-                    length(source_indices),
-                    length(target_indices),
+                    antiunitary,
+                    n_src,
+                    n_tgt,
                     required_rank,
                     numerical_rank,
                     rank_threshold,
                     minimum_singular,
                     maximum_singular,
-                    minimum_singular > 0.0 ? maximum_singular / minimum_singular : Inf,
-                    maximum(abs, block * block' - left_identity),
-                    maximum(abs, block' * block - right_identity),
-                    length(source_indices) == length(target_indices) ? :REPORT_ONLY :
-                    :DIMENSION_MISMATCH,
+                    cond_est,
+                    left_unitarity,
+                    right_unitarity,
+                    block_status,
                 ),
             )
         end
@@ -1936,10 +1981,26 @@ end
 
 """Prepare and optionally persist one complete public schema-1.0 band representation."""
 function prepare_band_representation(original_config::BandRepresentationPreparationConfig)
+    return _prepare_band_representation(
+        original_config;
+        compute_raw_diagnostics = true,
+        isolate_supplied_arrays = true,
+    )
+end
+
+# Shared internal preparation engine allowing workflow calls to reuse preloaded EIG/arrays and omit unconsumed raw diagnostics.
+function _prepare_band_representation(
+    original_config::BandRepresentationPreparationConfig;
+    compute_raw_diagnostics::Bool = true,
+    isolate_supplied_arrays::Bool = true,
+    preloaded_eig::Union{Nothing, IO.WannierEIG} = nothing,
+    precomputed_window_masks = nothing,
+    pdwf_closure_required::Bool = false,
+)
     validate_ordinary_construction_policy(original_config.construction_policy)
     basis = _configured_projection_basis(original_config)
     config = _preparation_with_projection_basis(original_config, basis)
-    eig = IO.read_wannier_eig(config.eig_file)
+    eig = preloaded_eig === nothing ? IO.read_wannier_eig(config.eig_file) : preloaded_eig
     num_wannier = configured_num_wannier(config)
     inventory = nothing
     stored_metadata = nothing
@@ -2004,9 +2065,13 @@ function prepare_band_representation(original_config::BandRepresentationPreparat
             symmetry_tolerance = config.symmetry_tolerance,
         )
         selection = select_detected_operations(inventory, config.operation_indices)
-        labels = canonical_band_block_labels(eig.data, config.degeneracy_tolerance_ev)
         diagnostic_outer_masks, diagnostic_frozen_masks =
-            window_masks_from_energies(config, eig.data, labels)
+            if precomputed_window_masks !== nothing
+                precomputed_window_masks
+            else
+                labels = canonical_band_block_labels(eig.data, config.degeneracy_tolerance_ev)
+                window_masks_from_energies(config, eig.data, labels)
+            end
         built = build_band_representation(
             native,
             eig.data,
@@ -2054,6 +2119,7 @@ function prepare_band_representation(original_config::BandRepresentationPreparat
         representation,
         config;
         preserve_public_origin_absence = public_origin_fallback_validated,
+        copy_arrays = isolate_supplied_arrays && config.band_representation !== nothing,
     )
     _validate_sewing_backend_identity(config.sewing_backend, representation)
     _validate_wavefunction_gauge_identity(
@@ -2087,7 +2153,9 @@ function prepare_band_representation(original_config::BandRepresentationPreparat
             ) for record in mapping_diagnostics
         ])
     end
-    outer_masks, frozen_masks = _compatibility_window_masks(config, representation)
+    outer_masks, frozen_masks =
+        precomputed_window_masks !== nothing ? precomputed_window_masks :
+        _compatibility_window_masks(config, representation)
     qualification_scope = BandRepresentationQualificationScope(
         BitMatrix(hcat(outer_masks...)),
         BitMatrix(hcat(frozen_masks...));
@@ -2099,8 +2167,15 @@ function prepare_band_representation(original_config::BandRepresentationPreparat
         detected_raw_diagnostics
     elseif stored_metadata !== nothing
         _requalified_stored_raw_diagnostics(stored_metadata, qualification_scope, representation)
-    else
+    elseif compute_raw_diagnostics || config.output_hdf5 !== nothing
         _mapped_representation_raw_diagnostics(representation, outer_masks, frozen_masks)
+    else
+        all(isfinite, representation.sewing_matrices) || throw(
+            ArgumentError(
+                "NONFINITE_SEWING_MATRIX: band representation contains non-finite values",
+            ),
+        )
+        RepresentationRawDiagnostic[]
     end
     compatibility_report =
         ordinary ?
@@ -2170,7 +2245,8 @@ function prepare_band_representation(original_config::BandRepresentationPreparat
     )
     if !compatibility_report.passed &&
        effective_policy != :strict &&
-       !structural_compatibility_failure
+       !structural_compatibility_failure &&
+       !pdwf_closure_required
         push!(
             diagnostics,
             WannierizationDiagnostic(
@@ -2202,8 +2278,8 @@ function prepare_band_representation(original_config::BandRepresentationPreparat
     status =
         compatibility_report.passed ?
         (isempty(filter(d -> d.severity == :warning, diagnostics)) ? :PASS : :PASS_WITH_WARNINGS) :
-        (structural_compatibility_failure || effective_policy == :strict) ? :FAILED :
-        :PASS_WITH_WARNINGS
+        (structural_compatibility_failure || effective_policy == :strict || pdwf_closure_required) ?
+        :FAILED : :PASS_WITH_WARNINGS
     representation = _completed_public_band_representation(representation)
     output_hdf5 = if config.output_hdf5 === nothing
         nothing
@@ -2237,134 +2313,15 @@ function prepare_band_representation(original_config::BandRepresentationPreparat
     )
 end
 
-# Reject only restarts whose numerical trajectory used the affected
-# no-symmetry frozen initializer. Other restart modes remain schema-compatible.
-function _validate_restart_initializer_algorithm(
-    config::WannierizationConfig,
-    frozen_masks,
-    restart_result,
-)
-    config.solver.initialization == :restart || return nothing
-    effective_wannierization_mode(config) == :ordinary || return nothing
-    any(any, frozen_masks) || return nothing
-    recorded_algorithm =
-        get(restart_result.input_summary, "initializer_algorithm_version", "NOT_RECORDED")
-    recorded_algorithm == "nosym_exact_frozen_rowspace_v2" && return nothing
-    effective_algorithms = effective_wannierization_algorithms(config)
-    if recorded_algorithm == "wannier-4.0.1-dis_project-dis_proj_froz-v1" &&
-       effective_algorithms.disentanglement == :smv_fletcher_reeves_two_stage &&
-       config.solver.initialization_backend isa Wannierization.AMNExactFrozenInitialization
-        # A two-stage Wannier-reference restart owns the already sealed
-        # dis_project/dis_proj_froz result.  It must not be reclassified as the
-        # generic no-symmetry row-space initializer merely because the public
-        # initialization selector is now `:restart`.
-        return nothing
-    end
-    # Digest-only historical initializer claims cannot establish the actual
-    # initialization algorithm; explicit source-backed migration is required.
-    throw(
-        ArgumentError(
-            "RESTART_INITIALIZER_ALGORITHM_MISMATCH: no-symmetry frozen restart " *
-            "requires nosym_exact_frozen_rowspace_v2, found $(recorded_algorithm)",
-        ),
-    )
-end
-
-# Reject legacy or otherwise read-only checkpoints before numerical continuation.
-function _validate_restart_schema_for_continuation(restart_result::WannierizationResult)
-    get(restart_result.input_summary, "restart_eligible", "false") == "true" && return nothing
-    phase =
-        restart_result.restart_state === nothing ? :unknown :
-        restart_result.restart_state.optimizer_state.phase
-    recorded_schedule = Symbol(
-        get(
-            restart_result.input_summary,
-            "optimizer_schedule",
-            get(restart_result.input_summary, "schedule", "unknown"),
-        ),
-    )
-    if phase in (:z, :u, :nested) || recorded_schedule == :nested
-        throw(
-            ArgumentError(
-                "UNSUPPORTED_LEGACY_SCHEDULE: legacy nested checkpoint cannot be resumed",
-            ),
-        )
-    end
-    version = get(restart_result.input_summary, "checkpoint_schema_version", "unknown")
-    if version=="1.4" &&
-       get(restart_result.input_summary, "restart_input_definition_status", "")=="NOT_RECORDED"
-        throw(
-            ArgumentError(
-                "RESTART_INPUT_DEFINITION_REQUIRED: archived state retains its accepted values/history but current continuation needs the actual original input definition",
-            ),
-        )
-    end
-    throw(
-        ArgumentError(
-            "RESTART_SEMANTICS_INCOMPATIBLE: checkpoint schema $(version) is read-only; " *
-            "start a fresh schema-2.24 trajectory",
-        ),
-    )
-end
-
-# Preserve a typed static incompatibility without entering the numerical solver.
-function _compatibility_failure_result(
-    representation::BandRepresentation,
-    report::RepresentationCompatibilityReport,
-)
-    diagnostics =
-        isempty(report.diagnostics) ?
-        [
-            WannierizationDiagnostic(
-                :REPRESENTATION_INCOMPATIBLE,
-                :error,
-                "static representation compatibility preflight failed",
-            ),
-        ] : report.diagnostics
-    undetermined = report.assessment_status == REPRESENTATION_UNDETERMINED
-    status =
-        undetermined ? REPRESENTATION_VALIDATION_UNDETERMINED :
-        Wannierization.REPRESENTATION_INCOMPATIBLE
-    return WannierizationResult(
-        status,
-        zeros(ComplexF64, 0, 0, 0),
-        zeros(Float64, 0, 3),
-        Float64[],
-        WannierizationIteration[],
-        diagnostics,
-        Dict(
-            "source_code" => String(representation.source_code),
-            "schema_version" => representation.schema_version,
-            "failure_class" => undetermined ? "NONE" : "REPRESENTATION_A",
-            "gate_definition_status" => string(report.gate_definition_status),
-            "representation_assessment_status" => string(report.assessment_status),
-        ),
-        nothing,
-        nothing,
-    )
-end
-
-"""Keep large posthoc provenance on the publishing rank; retain explicit peer status."""
-function _posthoc_nonroot_profile_summary(profile)
-    omitted = (
-        "band_frame_contract_definition",
-        "authoritative_hamiltonian_definition",
-        "operator_target_contract_definition",
-    )
-    small = Dict(k => v for (k, v) in profile if !(k in omitted))
-    small["nonroot_metadata_scope"] = "COMPLETE_DEFINITIONS_ON_PUBLISHING_RANK"
-    return small
-end
-
-"""Finish a local preparation phase on every rank before propagating any failure."""
+"""Execute a local preparation phase and report phase-tagged errors."""
 function _native_input_reuse_phase(f::F, mpi_execution::Bool, phase::String) where {F}
-    println(
-        stderr,
-        "WN_PHASE begin ",
-        phase,
-        " rank=",
-        mpi_execution ? MPI.Comm_rank(MPI.COMM_WORLD) : 0,
-    );
+    mpi_execution && throw(
+        ArgumentError(
+            "WANNIERIZATION_MPI_UNSUPPORTED: promoted WannierNLQGWannier engine is " *
+            "MPI-free single-node; use parallel = :serial or :threads",
+        ),
+    )
+    println(stderr, "WN_PHASE begin ", phase, " rank=0")
     flush(stderr)
     value = nothing
     packet = try
@@ -2373,29 +2330,9 @@ function _native_input_reuse_phase(f::F, mpi_execution::Bool, phase::String) whe
     catch exception
         (; ok = false, error = sprint(showerror, exception))
     end
-    if mpi_execution
-        comm = MPI.COMM_WORLD
-        rank = MPI.Comm_rank(comm)
-        for owner in 0:(MPI.Comm_size(comm) - 1)
-            received = MPI.bcast(rank == owner ? packet : nothing, owner, comm)
-            received.ok || throw(
-                ArgumentError(
-                    "NATIVE_INPUT_REUSE_PREPARATION_FAILED phase=$phase rank=$owner: $(received.error)",
-                ),
-            )
-        end
-    else
-        packet.ok || throw(
-            ArgumentError("NATIVE_INPUT_REUSE_PREPARATION_FAILED phase=$phase: $(packet.error)"),
-        )
-    end
-    println(
-        stderr,
-        "WN_PHASE end ",
-        phase,
-        " rank=",
-        mpi_execution ? MPI.Comm_rank(MPI.COMM_WORLD) : 0,
-    );
+    packet.ok ||
+        throw(ArgumentError("NATIVE_INPUT_REUSE_PREPARATION_FAILED phase=$phase: $(packet.error)"))
+    println(stderr, "WN_PHASE end ", phase, " rank=0")
     flush(stderr)
     return value
 end
@@ -2487,29 +2424,26 @@ function _validate_native_input_view_lifetimes(packed)
     return nothing
 end
 
+# Reject retired MPI/restart and unimplemented dump/observer controls before workflow entry.
+function _reject_retired_wannierization_execution_modes(config::WannierizationConfig)
+    return reject_unsupported_wannierization_execution_modes(config)
+end
+
 """Start a new trajectory from validated native inputs, never from old optimizer state.
 
-The entry is collective when configured for MPI. Each rank validates the complete
-source/artifact definitions before the original distributed solver starts. No rank
-invokes a native generator, changes the provider to external matrices, or writes
-into the immutable acceptance directory.
+Validates the complete source/artifact definitions before the promoted Wannier engine
+starts. Never invokes a native generator, changes the provider to external matrices, or
+writes into the immutable acceptance directory.
 """
 function construct_wannier_functions_with_native_inputs(
     original_config::WannierizationConfig,
     reference;
     run_record = nothing,
+    clean_window_sewing::Bool = false,
+    window_sewing_clean_tolerance::Real = 1.0e-4,
 )
-    mpi_execution = original_config.solver.parallel == :mpi
-    mpi_execution && !MPI.Initialized() && MPI.Init()
-    if mpi_execution
-        host = MPI.Get_processor_name()
-        root_host =
-            MPI.bcast(MPI.Comm_rank(MPI.COMM_WORLD) == 0 ? host : nothing, 0, MPI.COMM_WORLD)
-        _native_input_reuse_phase(mpi_execution, "shared_workspace_host") do
-            host == root_host || throw(ArgumentError("NATIVE_INPUT_REUSE_SHARED_HOST_REQUIRED"))
-        end
-    end
-    prepared_storage = _native_input_reuse_phase(mpi_execution, "workspace") do
+    _reject_retired_wannierization_execution_modes(original_config)
+    prepared_storage = _native_input_reuse_phase(false, "workspace") do
         effective_wannierization_mode(original_config) == :ordinary ||
             throw(ArgumentError("NATIVE_INPUT_REUSE_ORDINARY_REQUIRED"))
         execution = original_config.input.preparation_execution
@@ -2526,29 +2460,18 @@ function construct_wannier_functions_with_native_inputs(
     return with_spn_provenance_reuse() do
         task_local_storage(:wannier_preparation_execution, execution) do
             _with_native_input_preparation_storage(execution, prepared_storage.context) do
-                prepared = _native_input_reuse_phase(mpi_execution, "native_inputs") do
+                prepared = _native_input_reuse_phase(false, "native_inputs") do
                     validate_wannierization_config(original_config)
                     original_config.checkpoint.recovery == :continue ||
                         throw(ArgumentError("NATIVE_INPUT_REUSE_EXPORT_RECOVERY_UNSUPPORTED"))
-                    (original_config.solver.initialization == :restart) ==
-                    (original_config.checkpoint.restart_hdf5 !== nothing) || throw(
-                        ArgumentError("NATIVE_INPUT_REUSE_RESTART_CONFIGURATION_MISMATCH"),
-                    )
                     operator_paths =
                         Wannierization.validate_native_operator_artifact_paths(original_config)
-                    external_operator_paths = false
                     if !isempty(operator_paths)
                         directory = joinpath(
                             dirname(abspath(original_config.output.model_file)),
                             "native-operators",
                         )
-                        external_operator_paths =
-                            any(path -> dirname(path) != directory, values(operator_paths))
-                        external_operator_paths &&
-                            !(
-                                original_config.solver.initialization == :restart &&
-                                original_config.input.preparation_execution.resume
-                            ) &&
+                        any(path -> dirname(path) != directory, values(operator_paths)) &&
                             throw(
                                 ArgumentError(
                                     "NATIVE_INPUT_REUSE_RAW_OPERATOR_OUTPUT_NOT_ISOLATED",
@@ -2561,11 +2484,8 @@ function construct_wannier_functions_with_native_inputs(
                         ),
                     )
                     provider = original_config.input.matrix_elements
-                    provider isa Union{
-                        NativeQEPAWMatrices,
-                        NativeVASPPAWMatrices,
-                        SymmetryCompletedQEPAWMatrices,
-                    } || throw(ArgumentError("NATIVE_INPUT_REUSE_NATIVE_PROVIDER_REQUIRED"))
+                    provider isa Union{NativeQEPAWMatrices, NativeVASPPAWMatrices} ||
+                        throw(ArgumentError("NATIVE_INPUT_REUSE_NATIVE_PROVIDER_REQUIRED"))
                     reference isa AbstractDict &&
                     Set(keys(reference)) == Set(("path", "schema", "content_authentication")) &&
                     all(value -> value isa AbstractString, values(reference)) ||
@@ -2583,111 +2503,20 @@ function construct_wannier_functions_with_native_inputs(
                         IO.read_wannier_eig(original_config.input.eig_file)
                     basis = _configured_projection_basis(original_config.input)
                     config = _config_with_projection_basis(original_config, basis)
-                    restart_result = _read_workflow_restart(config)
-                    if restart_result !== nothing
-                        terminal_hr_posthoc =
-                            restart_result.status in (
-                                COMPLETED,
-                                COMPLETED_WITH_WARNINGS,
-                                Wannierization.MAX_ITERATIONS,
-                            ) &&
-                            config.output.profile == :full &&
-                            restart_result.restart_state !== nothing &&
-                            restart_result.restart_state.input_definition !== nothing &&
-                            !haskey(
-                                restart_result.restart_state.input_definition.auxiliary_sources,
-                                "operator_profile_sources",
-                            ) &&
-                            get(
-                                restart_result.input_summary,
-                                "operator_profile_preflight_profile",
-                                "",
-                            ) == "hamiltonian_position" &&
-                            get(
-                                restart_result.input_summary,
-                                "operator_profile_preflight_status",
-                                "",
-                            ) == "NOT_APPLICABLE"
-                        terminal_full_posthoc =
-                            restart_result.status in (
-                                COMPLETED,
-                                COMPLETED_WITH_WARNINGS,
-                                Wannierization.MAX_ITERATIONS,
-                            ) &&
-                            config.output.profile == :full &&
-                            restart_result.restart_state !== nothing &&
-                            restart_result.restart_state.input_definition !== nothing &&
-                            haskey(
-                                restart_result.restart_state.input_definition.auxiliary_sources,
-                                "operator_profile_sources",
-                            )
-                        (
-                            restart_result.status == Wannierization.IN_PROGRESS_CHECKPOINT ||
-                            terminal_hr_posthoc ||
-                            terminal_full_posthoc
-                        ) || throw(
-                            ArgumentError(
-                                "NATIVE_INPUT_REUSE_RESTART_NOT_PERIODIC_OR_TERMINAL_POSTHOC",
-                            ),
-                        )
-                        external_operator_paths &&
-                            !(terminal_full_posthoc || terminal_hr_posthoc) &&
-                            throw(
-                                ArgumentError(
-                                    "NATIVE_INPUT_REUSE_RAW_OPERATOR_OUTPUT_NOT_ISOLATED",
-                                ),
-                            )
-                        haskey(restart_result.input_summary, "native_matrix_acceptance_json") ||
-                            throw(ArgumentError("NATIVE_INPUT_REUSE_RESTART_ACCEPTANCE_MISSING"))
-                        saved_reference = JSON3.read(
-                            restart_result.input_summary["native_matrix_acceptance_json"],
-                            Dict{String, String},
-                        )
-                        saved_reference == record || throw(
-                            ArgumentError("NATIVE_INPUT_REUSE_RESTART_ACCEPTANCE_MISMATCH"),
-                        )
-                    end
-                    external_operator_paths &&
-                        restart_result === nothing &&
-                        throw(ArgumentError("NATIVE_INPUT_REUSE_RAW_OPERATOR_OUTPUT_NOT_ISOLATED"))
-                    (; config, basis, eig, record, state, generated_eig, restart_result)
+                    (; config, basis, eig, record, state, generated_eig)
                 end
-                packed = _native_input_reuse_phase(mpi_execution, "shared_native_publication") do
-                    if !mpi_execution || MPI.Comm_rank(MPI.COMM_WORLD) == 0
-                        matrices = _restore_accepted_matrix_reference(
-                            prepared.record,
-                            prepared.config,
-                            prepared.basis,
-                            _native_matrix_source_files(prepared.config),
-                        )
-                        mpi_execution ?
-                        _publish_native_input_views(matrices, prepared_storage.directory) :
-                        matrices
-                    else
-                        nothing
-                    end
+                matrices = _native_input_reuse_phase(false, "shared_native_publication") do
+                    _restore_accepted_matrix_reference(
+                        prepared.record,
+                        prepared.config,
+                        prepared.basis,
+                        _native_matrix_source_files(prepared.config),
+                    )
                 end
-                _native_input_reuse_phase(mpi_execution, "shared_native_release_private_restore") do
-                    # The published packet contains only mapped-array descriptors
-                    # and the small retained metadata. Reclaim the root's temporary
-                    # deserialized MMN and publication-verification map before all
-                    # peers fault shared pages. This cost remains inside the call.
-                    mpi_execution && MPI.Comm_rank(MPI.COMM_WORLD) == 0 && GC.gc()
-                    nothing
-                end
-                mpi_execution && (packed = MPI.bcast(packed, 0, MPI.COMM_WORLD))
-                prepared = _native_input_reuse_phase(mpi_execution, "shared_native_adoption") do
-                    # The enclosing collective phase propagates a failure from
-                    # any rank, so these disjoint scans cover the entire MMN.
-                    finite_partition =
-                        mpi_execution ?
-                        (MPI.Comm_rank(MPI.COMM_WORLD), MPI.Comm_size(MPI.COMM_WORLD)) : nothing
-                    matrices =
-                        mpi_execution ? _adopt_native_input_views(packed; finite_partition) : packed
+                prepared = _native_input_reuse_phase(false, "shared_native_adoption") do
                     config, basis, eig = prepared.config, prepared.basis, prepared.eig
                     record, state = prepared.record, prepared.state
-                    generated_eig = prepared.generated_eig
-                    if generated_eig
+                    if prepared.generated_eig
                         expected = Wannierization.generated_native_eigenvalue_path(config.input)
                         result = matrices.paw_result
                         result !== nothing && abspath(result.artifacts["eig"]) == expected ||
@@ -2699,95 +2528,23 @@ function construct_wannier_functions_with_native_inputs(
                         eig = IO.read_wannier_eig(expected)
                     end
                     IO.validate_scientific_source_state(state; declared_path = record["path"])
-                    (;
-                        config,
-                        basis,
-                        eig,
-                        resolved_matrices = matrices,
-                        record,
-                        state,
-                        restart_result = prepared.restart_result,
-                        shared_views = mpi_execution ? packed : nothing,
-                    )
+                    (; config, basis, eig, resolved_matrices = matrices, record, state)
                 end
-                if mpi_execution
-                    canonical = MPI.bcast(
-                        MPI.Comm_rank(MPI.COMM_WORLD) == 0 ? prepared.record : nothing,
-                        0,
-                        MPI.COMM_WORLD,
-                    )
-                    _native_input_reuse_phase(mpi_execution, "reference_binding") do
-                        prepared.record == canonical ||
-                            throw(ArgumentError("NATIVE_INPUT_REUSE_REFERENCE_RANK_MISMATCH"))
-                    end
-                    # The complete numerical/configuration values are compared, not
-                    # object identities, abbreviated displays or digest credentials.
-                    agree_scientific_definition_stream() do
-                        IO.scientific_definition_stream(;
-                            directory = prepared_storage.directory,
-                        ) do stream
-                            IO.write_native_definition_value(
-                                stream,
-                                _native_acceptance_value((
-                                    original_config.input,
-                                    original_config.solver,
-                                    original_config.checkpoint,
-                                    original_config.output,
-                                )),
-                            )
-                        end
-                    end
-                    agree_scientific_definition_stream() do
-                        IO.validate_scientific_source_state(
-                            prepared.state;
-                            declared_path = prepared.record["path"],
-                        )
-                        definition = IO.ScientificInputDefinition(
-                            prepared.record["path"],
-                            prepared.state,
-                            Int(prepared.state.bytes),
-                        )
-                        referenced = IO.scientific_input_definition_reference(
-                            definition,
-                            dirname(prepared.record["path"]),
-                        )
-                        IO.scientific_input_reference_reader(referenced; owns_backing = false)
-                    end
-                end
-                _native_input_reuse_phase(mpi_execution, "accepted_input_lifetime") do
+                _native_input_reuse_phase(false, "accepted_input_lifetime") do
                     IO.validate_scientific_source_state(
                         prepared.state;
                         declared_path = prepared.record["path"],
                     )
                 end
-                # The shared mapped MMN remains strongly owned by `prepared` and
-                # `packed`. Reclaim rank-local verification allocations before the
-                # first optimizer workspace is materialized on all MPI ranks.
-                # This changes memory lifetime only; it does not change any input,
-                # physical parameter, convergence check, or numerical operation.
-                if mpi_execution
-                    _native_input_reuse_phase(mpi_execution, "shared_native_gc_before_solve") do
-                        GC.gc()
-                        nothing
-                    end
-                end
-                result = task_local_storage(
-                    :wannier_native_input_shared_fresh_definition,
-                    mpi_execution,
-                ) do
+                return task_local_storage(:wannier_native_input_shared_fresh_definition, false) do
                     _construct_wannierization_workflow(
                         original_config;
                         run_record,
                         native_reuse_preparation = prepared,
+                        clean_window_sewing,
+                        window_sewing_clean_tolerance,
                     )
                 end
-                mpi_execution && _native_input_reuse_phase(
-                    mpi_execution,
-                    "shared_native_lifetime_after_solve",
-                ) do
-                    _validate_native_input_view_lifetimes(packed)
-                end
-                return result
             end
         end
     end
@@ -2800,43 +2557,20 @@ The workflow keeps DFT input read-only, materializes only versioned HDF5
 artifacts, runs the static operation/band/window/target compatibility preflight
 before the numerical solver, and uses independent Z/U mixing.
 """
-function construct_wannier_functions(original_config::WannierizationConfig; run_record = nothing)
-    # A fresh native generator writes shared MMN/AMN/EIG/provenance paths.  The
-    # ordinary MPI entry has no single publisher for those files; concurrent
-    # ranks could bind different provenance bytes to the same accepted state.
-    # A terminal native restart reads accepted artifacts, while fresh MPI
-    # trajectories must use construct_wannier_functions_with_native_inputs.
-    if original_config.solver.parallel == :mpi &&
-       original_config.checkpoint.restart_hdf5 === nothing &&
-       original_config.input.matrix_elements isa
-       Union{NativeQEPAWMatrices, NativeVASPPAWMatrices, SymmetryCompletedQEPAWMatrices}
-        throw(ArgumentError("NATIVE_MPI_SINGLE_PUBLISHER_REQUIRED"))
-    end
+function construct_wannier_functions(
+    original_config::WannierizationConfig;
+    run_record = nothing,
+    clean_window_sewing::Bool = false,
+    window_sewing_clean_tolerance::Real = 1.0e-4,
+)
+    _reject_retired_wannierization_execution_modes(original_config)
     return with_spn_provenance_reuse() do
-        _construct_wannierization_with_preparation(original_config; run_record)
-    end
-end
-
-"""Distinguish an absent accepted initializer by complete encoded values, not labels.
-
-Random initialization records `nothing` even when a native source also produces
-AMN for qualification. Continuation must not introduce that unused AMN as a
-new Z-to-U reference. The ordinary restart validator still observes every
-retained byte and all representation/overlap/configuration contracts.
-"""
-function _restart_initializer_absent(result)
-    result === nothing && return false
-    state = result.restart_state
-    state === nothing && return false
-    definition = state.input_definition
-    definition === nothing && return false
-    buffer = IOBuffer()
-    IO.write_native_definition_value(buffer, ("wanniernlqg.wannierization-initializer/1", nothing))
-    expected = take!(buffer)
-    return IO.with_scientific_input_definition_bytes(definition.initialization) do source
-        definition.initialization.byte_count == length(expected) || return false
-        actual = read(source, length(expected))
-        return actual == expected && eof(source)
+        _construct_wannierization_with_preparation(
+            original_config;
+            run_record,
+            clean_window_sewing,
+            window_sewing_clean_tolerance,
+        )
     end
 end
 
@@ -2844,6 +2578,8 @@ end
 function _construct_wannierization_with_preparation(
     original_config::WannierizationConfig;
     run_record = nothing,
+    clean_window_sewing::Bool = false,
+    window_sewing_clean_tolerance::Real = 1.0e-4,
 )
     if effective_wannierization_mode(original_config) == :ordinary
         execution = original_config.input.preparation_execution
@@ -2853,99 +2589,44 @@ function _construct_wannierization_with_preparation(
             throw(ArgumentError("preparation workers must be between 1 and 4"))
         return task_local_storage(:wannier_preparation_execution, execution) do
             if execution.mode == :dense_reference
-                return _construct_wannierization_workflow(original_config; run_record)
+                return _construct_wannierization_workflow(
+                    original_config;
+                    run_record,
+                    clean_window_sewing,
+                    window_sewing_clean_tolerance,
+                )
             end
             directory = execution.checkpoint_directory
             if directory === nothing
                 return mktempdir() do workspace
                     IO.with_preparation_storage(
-                        () -> _construct_wannierization_workflow(original_config; run_record),
+                        () -> _construct_wannierization_workflow(
+                            original_config;
+                            run_record,
+                            clean_window_sewing,
+                            window_sewing_clean_tolerance,
+                        ),
                         workspace,
                     )
                 end
             end
             IO.with_preparation_storage(
-                () -> _construct_wannierization_workflow(original_config; run_record),
+                () -> _construct_wannierization_workflow(
+                    original_config;
+                    run_record,
+                    clean_window_sewing,
+                    window_sewing_clean_tolerance,
+                ),
                 joinpath(directory, "workspace"),
             )
         end
     end
-    return _construct_wannierization_workflow(original_config; run_record)
-end
-
-# Explicit recovery changes the active-attempt classification, never the saved
-# failed checkpoint. Every failure remains in the new diagnostic history with
-# its original code, message and severity recorded; unrelated errors still block.
-function _explicit_export_recovery_view(result, config::WannierizationConfig)
-    failures = [d for d in result.diagnostics if d.severity == :error]
-    !isempty(failures) && all(d -> d.code == :TB_EXPORT_FAILED, failures) || throw(
-        ArgumentError("EXPORT_RECOVERY_REJECTED: only failed-export checkpoints may be retried"),
+    return _construct_wannierization_workflow(
+        original_config;
+        run_record,
+        clean_window_sewing,
+        window_sewing_clean_tolerance,
     )
-    get(result.input_summary, "tb_export_status", "") == "NOT_EXPORTED" ||
-        throw(ArgumentError("EXPORT_RECOVERY_REJECTED: checkpoint already records an export"))
-    result.artifacts.packed_hdf5 === nothing && result.artifacts.model_tb === nothing ||
-        throw(ArgumentError("EXPORT_RECOVERY_REJECTED: existing exported artifacts"))
-    source = something(config.checkpoint.restart_hdf5)
-    diagnostics = WannierizationDiagnostic[
-        d.severity == :error && d.code == :TB_EXPORT_FAILED ?
-        WannierizationDiagnostic(
-            :PREVIOUS_TB_EXPORT_FAILED,
-            :info,
-            d.message;
-            context = merge(
-                copy(d.context),
-                Dict(
-                    "original_code"=>String(d.code),
-                    "original_severity"=>String(d.severity),
-                    "checkpoint_source"=>abspath(source),
-                    "content_authentication"=>"NOT_PERFORMED",
-                    "recovery"=>"EXPLICIT_EXPORT_RETRY",
-                ),
-            ),
-        ) : d for d in result.diagnostics
-    ]
-    summary = copy(result.input_summary)
-    summary["export_recovery_checkpoint_source"] = abspath(source)
-    summary["export_recovery_content_authentication"] = "NOT_PERFORMED"
-    summary["export_recovery_status"] = "RETRY_REQUESTED_NOT_QUALIFIED"
-    summary["previous_tb_export_failure_class"] = get(summary, "tb_export_failure_class", "")
-    delete!(summary, "tb_export_failure_class")
-    summary["numerical_quality"] = "PENDING_EXPORT_VALIDATION"
-    view = updated_wannierization_result(result; diagnostics, input_summary = summary)
-    gate = accepted_state_tb_export_gate(view, config)
-    gate.allowed || throw(ArgumentError("EXPORT_RECOVERY_REJECTED: $(gate.reason)"))
-    return view
-end
-
-"""Read and qualify restart identity before any native matrix or representation preparation."""
-function _read_workflow_restart(
-    config::WannierizationConfig;
-    reader = read_wannierization_checkpoint_hdf5,
-)
-    config.solver.initialization == :restart || return nothing
-    result =
-        config.checkpoint.reference_root === nothing ? reader(config.checkpoint.restart_hdf5) :
-        reader(config.checkpoint.restart_hdf5; reference_root = config.checkpoint.reference_root)
-    get(result.input_summary, "construction_policy", "strict") ==
-    String(config.input.construction_policy) ||
-        throw(ArgumentError("RESTART_CONSTRUCTION_POLICY_MISMATCH"))
-    _validate_restart_schema_for_continuation(result)
-    result.restart_state === nothing &&
-        throw(ArgumentError("checkpoint schema does not contain a complete restart state"))
-    return config.checkpoint.recovery == :export ? _explicit_export_recovery_view(result, config) :
-           result
-end
-
-# Run the original solver/export workflow under its selected preparation scope.
-# The accepted terminal H/r state's origin records how it was reached, not a
-# different matrix identity; callers must still enforce all source/snapshot gates.
-function _terminal_hr_origin_transition_allowed(from_owned_hr, previous, current)
-    return from_owned_hr &&
-           current == "VALIDATED_ACCEPTED_INPUT_REUSE_TERMINAL_OPERATOR_POSTHOC" &&
-           previous in (
-               "VALIDATED_ACCEPTED_INPUT_REUSE_NEW_OPTIMIZER_TRAJECTORY",
-               "VALIDATED_ACCEPTED_INPUT_REUSE_PERIODIC_OPTIMIZER_RESTART",
-           )
 end
 
 # Construct the qualified workflow and adopt a terminal result only through its state checks.
@@ -2953,55 +2634,26 @@ function _construct_wannierization_workflow(
     original_config::WannierizationConfig;
     run_record = nothing,
     native_reuse_preparation = nothing,
+    clean_window_sewing::Bool = false,
+    window_sewing_clean_tolerance::Real = 1.0e-4,
 )
     try
-        # Refuse collisions before opening any log or entering terminal persistence.
-        if original_config.checkpoint.recovery == :export
-            validate_wannierization_config(original_config)
-            for path in values(wannierization_output_paths(original_config))
-                path!==nothing &&
-                    ispath(path) &&
-                    throw(ArgumentError("export recovery requires unused output paths: $path"))
-            end
-        end
-        mpi_execution = original_config.solver.parallel == :mpi
-        mpi_execution && !MPI.Initialized() && MPI.Init()
-        root_process = !mpi_execution || MPI.Comm_rank(MPI.COMM_WORLD) == 0
         configured_paths = wannierization_output_paths(original_config)
-        output_collision=nothing
-        if root_process && configured_paths!==nothing
+        if configured_paths !== nothing
             for path in (configured_paths.packed, configured_paths.report, configured_paths.log)
-                if ispath(path)
-                    output_collision="refusing to overwrite model output: $path"
-                    break
-                end
+                ispath(path) && throw(ArgumentError("refusing to overwrite model output: $path"))
             end
         end
-        mpi_execution && (
-            output_collision=MPI.bcast(
-                root_process ? output_collision : nothing,
-                0,
-                MPI.COMM_WORLD,
-            )
-        )
-        output_collision===nothing || throw(ArgumentError(output_collision))
-        # Durable output has one authoritative owner. Non-root ranks execute the
-        # identical numerical trajectory but never open logs/checkpoints/TB files.
-        paths = root_process ? configured_paths : nothing
+        paths = configured_paths
         log_io = nothing
         eig_for_tb = nothing
         mmn_for_tb = nothing
+        gauge_links_for_tb = nothing
         representation_for_tb = nothing
         plan_for_tb = nothing
         operator_target_contract_for_tb = nothing
-        # Record only paths already resolved by the source preflight. Live bytes
-        # are still compared with the accepted source snapshot before export.
         resolved_profile_sources_for_export = Ref{Union{Nothing, Dict{String, String}}}(nothing)
-        # Failure-locator state.  Each phase stamps the stage it is entering and the
-        # last operation that completed, so an exception receipt names exactly where
-        # the construction stopped instead of reporting an anonymous failure.  The
-        # holders are `Ref`s so the `try` scope and the observer closure mutate the
-        # same slots without any scope-shadowing ambiguity.
+        operator_profile_snapshot_reference_for_tb = Ref{Any}(nothing)
         failure_stage = Ref("NOT_RECORDED")
         failure_substage_id = Ref("NOT_RECORDED")
         failure_iteration = Ref("NOT_RECORDED")
@@ -3012,10 +2664,6 @@ function _construct_wannierization_workflow(
             if native_reuse_preparation === nothing
                 validate_wannierization_config(original_config)
                 failure_last_operation[] = "config_validated"
-                failure_stage[] = "restart_read"
-                failure_substage_id[] = "_read_workflow_restart"
-                restart_result = _read_workflow_restart(original_config)
-                failure_last_operation[] = "restart_read"
                 failure_stage[] = "input_read"
                 failure_substage_id[] = "read_wannier_eig"
                 generated_eig =
@@ -3024,11 +2672,7 @@ function _construct_wannierization_workflow(
                     generated_eig ? nothing : IO.read_wannier_eig(original_config.input.eig_file)
                 basis = _configured_projection_basis(original_config.input)
                 config = _config_with_projection_basis(original_config, basis)
-                resolved_matrices = _resolve_wannier_matrix_elements(
-                    config,
-                    basis;
-                    accepted_result = restart_result,
-                )
+                resolved_matrices = _resolve_wannier_matrix_elements(config, basis)
                 if generated_eig
                     expected = Wannierization.generated_native_eigenvalue_path(config.input)
                     result = resolved_matrices.paw_result
@@ -3038,11 +2682,6 @@ function _construct_wannierization_workflow(
                     eig = IO.read_wannier_eig(expected)
                 end
             else
-                # This tuple was validated and agreed collectively by the explicit
-                # native-input entry. A periodic restart retains its accepted
-                # optimizer state; a terminal H/r posthoc call retains the
-                # same accepted state for full-operator export.
-                restart_result = native_reuse_preparation.restart_result
                 config = native_reuse_preparation.config
                 basis = native_reuse_preparation.basis
                 eig = native_reuse_preparation.eig
@@ -3057,19 +2696,60 @@ function _construct_wannierization_workflow(
             local operator_profile_checkpoint_summary, auxiliary_sources, profile_files
             local scope, scoped, representation, plan, outer_masks, frozen_masks
             local compatibility_report, requested_policy
+            is_pdwf = pdwf_enabled(config)
+            precomputed_pdwf_amn = nothing
+            raw_amn_for_pdwf = nothing
+            pdwf_resolved = nothing
+            pdwf_window_masks = nothing
+            pdwf_sawf_early_failure = nothing
             native_preflight_error = nothing
             try
+                if is_pdwf
+                    # Ensure file-topology external EIG matches the native wavefunctions
+                    # even when resolved_matrices was restored from an accepted matrix reference
+                    # or when no extra native operators are requested.
+                    if !Wannierization.uses_generated_native_eigenvalues(config.input)
+                        if config.input.matrix_elements isa NativeVASPPAWMatrices
+                            _validate_file_topology_vasp_eig(config, resolved_matrices)
+                        elseif config.input.matrix_elements isa NativeQEPAWMatrices &&
+                               resolved_matrices.paw_result !== nothing &&
+                               haskey(resolved_matrices.paw_result.artifacts, "eig")
+                            native_qe_eig = IO.read_wannier_eig(
+                                resolved_matrices.paw_result.artifacts["eig"],
+                            )
+                            _validate_file_topology_qe_eig(eig, native_qe_eig.data)
+                        end
+                    end
+                    raw_amn_for_pdwf =
+                        hasproperty(resolved_matrices, :raw_amn) &&
+                        resolved_matrices.raw_amn !== nothing ? resolved_matrices.raw_amn :
+                        resolved_matrices.amn
+                    if raw_amn_for_pdwf === nothing
+                        native_for_pdwf = read_native_source(
+                            something(config.input.source);
+                            purpose = :physical_overlap,
+                        )
+                        if !Wannierization.uses_generated_native_eigenvalues(config.input) &&
+                           config.input.source isa QuantumEspressoWavefunctionSource
+                            _validate_file_topology_qe_eig(
+                                eig,
+                                _native_source_energies_matrix(native_for_pdwf),
+                            )
+                        end
+                        precomputed_pdwf_amn =
+                            generate_amn(native_for_pdwf, basis; normalize_trials = true)
+                        raw_amn_for_pdwf = precomputed_pdwf_amn
+                    end
+                    pdwf_resolved = resolve_pdwf_config_windows(config, eig, raw_amn_for_pdwf)
+                    pdwf_window_masks = (pdwf_resolved.outer_masks, pdwf_resolved.frozen_masks)
+                end
                 operator_oracle_mmn_file = _operator_oracle_mmn_file(resolved_matrices)
                 mmn = resolved_matrices.mmn
                 mmn_for_tb = mmn
                 num_wannier = configured_num_wannier(config)
-                println(
-                    stderr,
-                    "WN_PHASE begin band_representation rank=",
-                    mpi_execution ? MPI.Comm_rank(MPI.COMM_WORLD) : 0,
-                );
+                println(stderr, "WN_PHASE begin band_representation rank=0")
                 flush(stderr)
-                preparation = prepare_band_representation(
+                preparation = _prepare_band_representation(
                     BandRepresentationPreparationConfig(
                         construction_policy = config.input.construction_policy,
                         wannierization_mode = config.input.wannierization_mode,
@@ -3097,192 +2777,137 @@ function _construct_wannierization_workflow(
                         representation_tolerance = config.input.representation_tolerance,
                         target_center_matching_tolerance = config.input.target_center_matching_tolerance,
                         compatibility_policy = config.input.compatibility_policy,
-                    ),
+                    );
+                    compute_raw_diagnostics = config.output.band_representation_output_hdf5 !==
+                                              nothing,
+                    isolate_supplied_arrays = false,
+                    preloaded_eig = eig,
+                    precomputed_window_masks = pdwf_window_masks,
+                    pdwf_closure_required = is_pdwf &&
+                                            effective_wannierization_mode(config) ==
+                                            :symmetry_adapted,
                 )
-                println(
-                    stderr,
-                    "WN_PHASE end band_representation rank=",
-                    mpi_execution ? MPI.Comm_rank(MPI.COMM_WORLD) : 0,
-                );
+                println(stderr, "WN_PHASE end band_representation rank=0")
                 flush(stderr)
-                # The restart input definition retains every MMN value and neighbour.
-                # Do not reread the source file merely to attach an unused digest.
                 parent_representation = preparation.representation
-                println(
-                    stderr,
-                    "WN_PHASE begin operator_target rank=",
-                    mpi_execution ? MPI.Comm_rank(MPI.COMM_WORLD) : 0,
-                );
-                flush(stderr)
-                operator_target_contract = if operator_output_requires_target_contract(config)
-                    if mpi_execution && native_reuse_preparation !== nothing
-                        root_target = _native_input_reuse_phase(
-                            mpi_execution,
-                            "operator_target_single_publisher",
-                        ) do
-                            root_process ?
+                if is_pdwf &&
+                   effective_wannierization_mode(config) == :symmetry_adapted &&
+                   preparation.compatibility_report.passed !== true
+                    # Fail-fast before operator target contract, operator generation, or
+                    # non-:full subgroup constraint scoping can bypass parent-group closure.
+                    res_meta = pdwf_resolved.resolution
+                    outer_bm = BitMatrix(hcat(pdwf_resolved.outer_masks...))
+                    frozen_bm = BitMatrix(hcat(pdwf_resolved.frozen_masks...))
+                    failed_summary = Dict{String, String}(
+                        "engine" => "fast_wannier_engine_v1",
+                        "requested_wannierization_mode" =>
+                            String(config.input.wannierization_mode),
+                        "effective_wannierization_mode" => "symmetry_adapted",
+                        "compatibility_policy_requested" =>
+                            String(config.input.compatibility_policy),
+                        "compatibility_policy_effective" =>
+                            String(preparation.effective_compatibility_policy),
+                        "pdwf_enabled" => "true",
+                        "pdwf_threshold_mode" => String(res_meta.mode),
+                        "pdwf_dis_proj_min" =>
+                            res_meta.dis_proj_min === nothing ? "NONE" :
+                            repr(res_meta.dis_proj_min),
+                        "pdwf_dis_proj_max" =>
+                            res_meta.dis_proj_max === nothing ? "NONE" :
+                            repr(res_meta.dis_proj_max),
+                        "pdwf_otsu_num_bins" => string(res_meta.otsu_num_bins),
+                        "pdwf_otsu_occupied_bins" => string(res_meta.otsu_occupied_bins),
+                        "pdwf_otsu_class_mode" => String(res_meta.otsu_class_mode),
+                        "pdwf_otsu_between_class_variance" =>
+                            isfinite(res_meta.otsu_between_class_variance) ?
+                            repr(res_meta.otsu_between_class_variance) : "NOT_APPLICABLE",
+                        "pdwf_band_block_label_expansion_disabled" => "true",
+                        "pdwf_diagnostics_json" => pdwf_resolved.diagnostics_json,
+                        "disentanglement_outer_mask_definition" =>
+                            SymmetryFoundation.qualification_mask_definition(outer_bm),
+                        "disentanglement_frozen_mask_definition" =>
+                            SymmetryFoundation.qualification_mask_definition(frozen_bm),
+                        "pdwf_sawf_closure_status" => "FAILED",
+                        "compatibility_admission" => "REJECTED_PDWF_SAWF_CLOSURE",
+                        "failure_class" => "REPRESENTATION_A",
+                    )
+                    failed_diags = WannierizationDiagnostic[
+                        preparation.compatibility_report.diagnostics...,
+                        WannierizationDiagnostic(
+                            :PDWF_SAWF_CLOSURE_FAILED,
+                            :error,
+                            "PDWF outer/frozen masks failed parent-group SAWF representation closure validation (report.passed === false); band_block_labels auto-expansion is disabled for PDWF masks.";
+                            context = Dict(
+                                "wannierization_mode" =>
+                                    String(config.input.wannierization_mode),
+                                "effective_wannierization_mode" => "symmetry_adapted",
+                                "compatibility_policy" =>
+                                    String(config.input.compatibility_policy),
+                                "constraint_operation_scope" => String(
+                                    config.solver.acceleration.constraint_operation_scope,
+                                ),
+                            ),
+                        ),
+                    ]
+                    pdwf_sawf_early_failure = WannierizationResult(
+                        REPRESENTATION_INCOMPATIBLE,
+                        zeros(ComplexF64, 0, 0, 0),
+                        zeros(Float64, 0, 3),
+                        Float64[],
+                        WannierizationIteration[],
+                        failed_diags,
+                        failed_summary,
+                        nothing,
+                        nothing,
+                        nothing,
+                        WannierizationArtifacts(),
+                        nothing,
+                    )
+                end
+                if pdwf_sawf_early_failure === nothing
+                    println(stderr, "WN_PHASE begin operator_target rank=0")
+                    flush(stderr)
+                    operator_target_contract =
+                        if operator_output_requires_target_contract(config)
                             wannier_operator_target_contract(
                                 config,
                                 eig,
                                 mmn,
                                 operator_oracle_mmn_file,
-                                resolved_matrices.mmn_file,
-                            ) : nothing
+                                resolved_matrices.mmn_file;
+                                precomputed_window_masks = pdwf_window_masks,
+                            )
+                        else
+                            nothing
                         end
-                        # The target owns complete source references. The native
-                        # publisher, profile validator and TB writer are rank 0;
-                        # sending this object to every rank duplicates its large
-                        # backing graph without adding a numerical check.
-                        root_target
-                    else
-                        wannier_operator_target_contract(
-                            config,
-                            eig,
-                            mmn,
-                            operator_oracle_mmn_file,
-                            resolved_matrices.mmn_file,
-                        )
-                    end
-                else
-                    nothing
+                    println(stderr, "WN_PHASE end operator_target rank=0")
+                    flush(stderr)
+                    operator_target_contract_for_tb = operator_target_contract
                 end
-                println(
-                    stderr,
-                    "WN_PHASE end operator_target rank=",
-                    mpi_execution ? MPI.Comm_rank(MPI.COMM_WORLD) : 0,
-                );
-                flush(stderr)
-                operator_target_contract_for_tb = operator_target_contract
             catch exception
-                !(mpi_execution || native_reuse_preparation !== nothing) && rethrow()
+                native_reuse_preparation === nothing && rethrow()
                 native_preflight_error = sprint(showerror, exception)
             end
-            if mpi_execution || native_reuse_preparation !== nothing
-                _native_input_reuse_phase(mpi_execution, "representation_before_operators") do
+            if native_reuse_preparation !== nothing
+                _native_input_reuse_phase(false, "representation_before_operators") do
                     native_preflight_error === nothing ||
                         throw(ArgumentError(native_preflight_error))
                 end
             end
-            failure_stage[] = "native_operator_generation"
-            failure_substage_id[] = "generate_native_operator_outputs"
-            # Native operator files have one authoritative publisher.  The
-            # preceding phase first agrees that every rank prepared the same
-            # representation, avoiding a collective inside a rank-local try.
-            local adopted_operator_profile
-            if mpi_execution
-                println(
-                    stderr,
-                    "WN_PHASE begin native_operator_generation rank=",
-                    MPI.Comm_rank(MPI.COMM_WORLD),
-                );
-                flush(stderr)
-                adopted_operator_profile =
-                    _native_input_reuse_phase(mpi_execution, "native_operator_generation") do
-                        root_process ?
-                        generate_native_operator_outputs(
-                            config,
-                            resolved_matrices,
-                            operator_target_contract;
-                            accepted_result = restart_result,
-                            eig,
-                        ) : nothing
-                    end
-                println(
-                    stderr,
-                    "WN_PHASE end native_operator_generation rank=",
-                    MPI.Comm_rank(MPI.COMM_WORLD),
-                );
-                flush(stderr)
+            if pdwf_sawf_early_failure !== nothing
+                pdwf_sawf_early_failure
             else
+                failure_stage[] = "native_operator_generation"
+                failure_substage_id[] = "generate_native_operator_outputs"
                 adopted_operator_profile = generate_native_operator_outputs(
                     config,
                     resolved_matrices,
                     operator_target_contract;
-                    accepted_result = restart_result,
+                    accepted_result = nothing,
                     eig,
                 )
-            end
-            terminal_full_posthoc = false
-            terminal_profile_posthoc = false
-            try
-                # A terminal H/r posthoc export writes its durable result on rank 0.
-                # Keep full preflight values there; the other ranks need the small
-                # status fields for the already accepted solver state only.
-                # External H/r states retain their exact MMN/AMN and can acquire
-                # separately generated, fully preflighted operators.  They may
-                # not be relabelled as an accepted native-matrix provider.  Only
-                # unchanged stopping controls request postprocessing here; an
-                # explicit extension of the optimizer budget still resumes it.
-                external_terminal_posthoc =
-                    config.input.matrix_elements isa ExternalOverlapProjectionMatrices &&
-                    restart_result !== nothing &&
-                    config.solver.stage_controls !== nothing &&
-                    all(
-                        name ->
-                            get(
-                                restart_result.input_summary,
-                                "solver_" * String(name),
-                                "MISSING",
-                            ) == string(getfield(config.solver.stage_controls, name)),
-                        fieldnames(typeof(config.solver.stage_controls)),
-                    )
-                posthoc_execution =
-                    (mpi_execution && native_reuse_preparation !== nothing) ||
-                    external_terminal_posthoc
-                terminal_hr_posthoc =
-                    posthoc_execution &&
-                    restart_result !== nothing &&
-                    restart_result.status in
-                    (COMPLETED, COMPLETED_WITH_WARNINGS, Wannierization.MAX_ITERATIONS) &&
-                    config.output.profile == :full &&
-                    restart_result.restart_state !== nothing &&
-                    restart_result.restart_state.input_definition !== nothing &&
-                    !haskey(
-                        restart_result.restart_state.input_definition.auxiliary_sources,
-                        "operator_profile_sources",
-                    ) &&
-                    get(restart_result.input_summary, "operator_profile_preflight_profile", "") == "hamiltonian_position" &&
-                    get(restart_result.input_summary, "operator_profile_preflight_status", "") == "NOT_APPLICABLE"
-                terminal_full_posthoc =
-                    posthoc_execution &&
-                    restart_result !== nothing &&
-                    restart_result.status in
-                    (COMPLETED, COMPLETED_WITH_WARNINGS, Wannierization.MAX_ITERATIONS) &&
-                    config.output.profile == :full &&
-                    restart_result.restart_state !== nothing &&
-                    restart_result.restart_state.input_definition !== nothing &&
-                    haskey(
-                        restart_result.restart_state.input_definition.auxiliary_sources,
-                        "operator_profile_sources",
-                    )
-                terminal_profile_posthoc = terminal_hr_posthoc || terminal_full_posthoc
-                operator_profile_preflight =
-                    if mpi_execution && native_reuse_preparation !== nothing
-                        root_profile = _native_input_reuse_phase(
-                            mpi_execution,
-                            "operator_profile_single_validator",
-                        ) do
-                            root_process ?
-                            (
-                                adopted_operator_profile === nothing ?
-                                preflight_wannierization_operator_profile(
-                                    config,
-                                    eig,
-                                    mmn,
-                                    operator_target_contract,
-                                ) : adopted_operator_profile
-                            ) : nothing
-                        end
-                        if terminal_profile_posthoc
-                            small =
-                                root_process ? _posthoc_nonroot_profile_summary(root_profile) :
-                                nothing
-                            received = MPI.bcast(small, 0, MPI.COMM_WORLD)
-                            root_process ? root_profile : received
-                        else
-                            MPI.bcast(root_profile, 0, MPI.COMM_WORLD)
-                        end
-                    else
+                try
+                    operator_profile_preflight =
                         adopted_operator_profile === nothing ?
                         preflight_wannierization_operator_profile(
                             config,
@@ -3295,65 +2920,21 @@ function _construct_wannierization_workflow(
                                                   native_preparation_source_files(
                                 config.input.source,
                             ) : nothing,
+                            precomputed_window_masks = pdwf_window_masks,
                         ) : adopted_operator_profile
+                    operator_profile_checkpoint_summary = Dict{String, String}(
+                        "operator_profile_preflight_$(key)" => value for
+                        (key, value) in operator_profile_preflight
+                    )
+                    if hasproperty(resolved_matrices, :accepted_matrix_reference)
+                        operator_profile_checkpoint_summary["native_matrix_acceptance_json"] =
+                            JSON3.write(resolved_matrices.accepted_matrix_reference)
                     end
-                operator_profile_checkpoint_summary = Dict{String, String}(
-                    "operator_profile_preflight_$(key)" => value for
-                    (key, value) in operator_profile_preflight
-                )
-                # Both periodic accepted checkpoints and the terminal result must carry
-                # the same immutable input references before any solver callback runs.
-                if hasproperty(resolved_matrices, :accepted_matrix_reference)
-                    operator_profile_checkpoint_summary["native_matrix_acceptance_json"] =
-                        JSON3.write(resolved_matrices.accepted_matrix_reference)
-                end
-                if native_reuse_preparation !== nothing
-                    operator_profile_checkpoint_summary["native_matrix_input_origin"] =
-                        restart_result === nothing ?
-                        "VALIDATED_ACCEPTED_INPUT_REUSE_NEW_OPTIMIZER_TRAJECTORY" :
-                        restart_result.status == Wannierization.IN_PROGRESS_CHECKPOINT ?
-                        "VALIDATED_ACCEPTED_INPUT_REUSE_PERIODIC_OPTIMIZER_RESTART" :
-                        "VALIDATED_ACCEPTED_INPUT_REUSE_TERMINAL_OPERATOR_POSTHOC"
-                end
-                auxiliary_sources=copy(parent_representation.input_definitions)
-                if terminal_profile_posthoc
-                    root_reference = _native_input_reuse_phase(
-                        mpi_execution,
-                        "operator_profile_source_single_publisher",
-                    ) do
-                        if root_process
-                            captured = operator_profile_source_files(
-                                config;
-                                observe_sidecar_lifetimes = true,
-                            )
-                            profile_files = captured.files
-                            isempty(profile_files) && throw(
-                                ArgumentError("OPERATOR_PROFILE_COMPLETE_SNAPSHOT_REQUIRED"),
-                            )
-                            definition = IO.scientific_source_collection_definition(
-                                profile_files;
-                                reference_root = config.checkpoint.reference_root,
-                                directory = something(config.checkpoint.reference_root, tempdir()),
-                            )
-                            # The references extracted from sidecars must refer to
-                            # the same sidecar observations captured in the snapshot.
-                            for (name, state) in captured.sidecar_states
-                                IO.validate_scientific_source_state(
-                                    state;
-                                    declared_path = profile_files[name],
-                                )
-                            end
-                            resolved_profile_sources_for_export[] = copy(profile_files)
-                            definition
-                        else
-                            nothing
-                        end
+                    if native_reuse_preparation !== nothing
+                        operator_profile_checkpoint_summary["native_matrix_input_origin"] = "VALIDATED_ACCEPTED_INPUT_REUSE_NEW_OPTIMIZER_TRAJECTORY"
                     end
-                    auxiliary_sources["operator_profile_sources"] =
-                        mpi_execution ? MPI.bcast(root_reference, 0, MPI.COMM_WORLD) :
-                        root_reference
-                else
-                    profile_files=operator_profile_source_files(config)
+                    auxiliary_sources = copy(parent_representation.input_definitions)
+                    profile_files = operator_profile_source_files(config)
                     isempty(profile_files) || (
                         auxiliary_sources["operator_profile_sources"] =
                             IO.scientific_source_collection_definition(
@@ -3362,454 +2943,310 @@ function _construct_wannierization_workflow(
                                 directory = something(config.checkpoint.reference_root, tempdir()),
                             )
                     )
-                end
-                parent_representation=BandRepresentation(
-                    (
-                        getfield(parent_representation, name) for
-                        name in fieldnames(BandRepresentation)[1:16]
-                    )...;
-                    conventions = parent_representation.conventions,
-                    input_sha256 = parent_representation.input_sha256,
-                    input_definitions = auxiliary_sources,
-                )
-                scope = config.solver.acceleration.constraint_operation_scope
-                scoped = constraint_scoped_representation(parent_representation, scope)
-                representation = scoped.representation
-                representation_for_tb = representation
-                plan =
-                    effective_wannierization_mode(config) == :ordinary ?
-                    identity_wannier_plan(num_wannier, only(representation.operations)) :
-                    build_wannier_symmetry_plan(
-                        basis,
-                        representation.operations;
-                        tolerance = config.input.target_center_matching_tolerance,
-                        construction_policy = config.input.construction_policy,
+                    operator_profile_snapshot_reference_for_tb[] =
+                        get(auxiliary_sources, "operator_profile_sources", nothing)
+                    parent_representation = BandRepresentation(
+                        (
+                            getfield(parent_representation, name) for
+                            name in fieldnames(BandRepresentation)[1:16]
+                        )...;
+                        conventions = parent_representation.conventions,
+                        input_sha256 = parent_representation.input_sha256,
+                        input_definitions = auxiliary_sources,
+                        copy_arrays = false,
                     )
-                plan_for_tb = plan
-                outer_masks = [
-                    BitVector(preparation.qualification_scope.outer_mask[:, kpoint]) for
-                    kpoint in axes(preparation.qualification_scope.outer_mask, 2)
-                ]
-                frozen_masks = [
-                    BitVector(preparation.qualification_scope.frozen_mask[:, kpoint]) for
-                    kpoint in axes(preparation.qualification_scope.frozen_mask, 2)
-                ]
-                compatibility_report = if scope == :full
-                    preparation.compatibility_report
-                else
-                    validate_band_representation_compatibility(
-                        representation,
-                        plan;
-                        outer_mask = outer_masks,
-                        frozen_mask = frozen_masks,
-                        tolerance = config.input.representation_tolerance,
-                    )
-                end
-                requested_policy = config.input.compatibility_policy
-                config = _config_with_compatibility_policy(
-                    config,
-                    preparation.effective_compatibility_policy,
-                )
-                paths === nothing || (
-                    log_io = open_wannierization_log(
-                        paths.log,
-                        config,
-                        representation;
-                        compatibility = compatibility_report,
-                        restart = config.solver.initialization == :restart,
-                    )
-                )
-            catch exception
-                !(mpi_execution || native_reuse_preparation !== nothing) && rethrow()
-                native_preflight_error = sprint(showerror, exception)
-            end
-            if mpi_execution || native_reuse_preparation !== nothing
-                _native_input_reuse_phase(mpi_execution, "representation_operator_and_log") do
-                    native_preflight_error === nothing ||
-                        throw(ArgumentError(native_preflight_error))
-                end
-            end
-            begin
-                local scdm_only, need_native, native, amn, paw_scdm_input, upstream_diagnostics
-                local durable_observer, observer
-                native_initializer_error = nothing
-                try
-                    # A pure SCDM input already supplies its initial frames. Keep
-                    # the previous AMN reference path whenever AMN/source exists.
-                    scdm_only =
-                        config.solver.initialization_backend isa
-                        Wannierization.PAWSCDMInitialization &&
-                        resolved_matrices.amn === nothing &&
-                        config.input.source === nothing
-                    need_native =
-                        config.solver.initialization == :amn &&
-                        !scdm_only &&
-                        resolved_matrices.amn === nothing
-                    native =
-                        need_native ?
-                        read_native_source(
-                            something(config.input.source);
-                            purpose = :physical_overlap,
-                        ) : nothing
-                    amn = if config.solver.initialization == :amn && !scdm_only
-                        resolved_matrices.amn === nothing ? generate_amn(native, basis) :
-                        resolved_matrices.amn
-                    elseif config.solver.initialization == :restart
-                        # A checkpoint taken during Z does not own the yet-unstarted U
-                        # gauge.  The two-stage contract requires the sealed subspace
-                        # to reproject the same frozen raw AMN at Z->U, exactly as a
-                        # from-scratch run does.  Once optimizer_phase=:localization,
-                        # the persisted recursive M/U state remains authoritative and
-                        # this read-only AMN reference is not used to overwrite it.
-                        _restart_initializer_absent(restart_result) ? nothing : resolved_matrices.amn
+                    scope = config.solver.acceleration.constraint_operation_scope
+                    scoped = constraint_scoped_representation(parent_representation, scope)
+                    representation = scoped.representation
+                    representation_for_tb = representation
+                    plan =
+                        effective_wannierization_mode(config) == :ordinary ?
+                        identity_wannier_plan(num_wannier, only(representation.operations)) :
+                        build_wannier_symmetry_plan(
+                            basis,
+                            representation.operations;
+                            tolerance = config.input.target_center_matching_tolerance,
+                            construction_policy = config.input.construction_policy,
+                        )
+                    plan_for_tb = plan
+                    outer_masks = [
+                        BitVector(preparation.qualification_scope.outer_mask[:, kpoint]) for
+                        kpoint in axes(preparation.qualification_scope.outer_mask, 2)
+                    ]
+                    frozen_masks = [
+                        BitVector(preparation.qualification_scope.frozen_mask[:, kpoint])
+                        for kpoint in axes(preparation.qualification_scope.frozen_mask, 2)
+                    ]
+                    compatibility_report = if scope == :full
+                        preparation.compatibility_report
                     else
-                        nothing
+                        validate_band_representation_compatibility(
+                            representation,
+                            plan;
+                            outer_mask = outer_masks,
+                            frozen_mask = frozen_masks,
+                            tolerance = config.input.representation_tolerance,
+                        )
                     end
-                    if restart_result !== nothing
-                        if operator_output_requires_target_contract(config)
-                            # A retained owned-native H/r checkpoint has no raw
-                            # operator sources or full-profile preflight to compare.
-                            # The full preflight above validates the newly generated
-                            # files and target on this run. Keep comparing every
-                            # non-profile identity, including the accepted matrices.
-                            old_definition = restart_result.restart_state.input_definition
-                            from_owned_hr =
-                                (
-                                    Wannierization.uses_native_operator_generation(config.input) ||
-                                    config.input.matrix_elements isa
-                                    ExternalOverlapProjectionMatrices
-                                ) &&
-                                old_definition !== nothing &&
-                                !haskey(
-                                    old_definition.auxiliary_sources,
-                                    "operator_profile_sources",
-                                ) &&
-                                get(
-                                    restart_result.input_summary,
-                                    "operator_profile_preflight_profile",
-                                    "",
-                                ) == "hamiltonian_position" &&
-                                get(
-                                    restart_result.input_summary,
-                                    "operator_profile_preflight_status",
-                                    "",
-                                ) == "NOT_APPLICABLE"
-                            for (key, value) in operator_profile_checkpoint_summary
-                                # The peer-only marker is not part of the checkpoint;
-                                # rank zero compares the complete persisted fields.
-                                terminal_full_posthoc &&
-                                    !root_process &&
-                                    key == "operator_profile_preflight_nonroot_metadata_scope" &&
-                                    continue
-                                from_owned_hr &&
-                                    startswith(key, "operator_profile_preflight_") &&
-                                    continue
-                                # Origin records the previous execution phase, not matrix identity.
-                                # A terminal H/r checkpoint may result either from an accepted new
-                                # trajectory or a validated periodic restart. All source, target,
-                                # checkpoint and other snapshot checks remain in force.
-                                if key == "native_matrix_input_origin" &&
-                                   _terminal_hr_origin_transition_allowed(
-                                    from_owned_hr,
-                                    get(restart_result.input_summary, key, "MISSING"),
-                                    value,
-                                )
-                                    continue
-                                end
-                                get(restart_result.input_summary, key, "MISSING") == value ||
-                                    throw(
-                                        ArgumentError(
-                                            "OPERATOR_PROFILE_RESTART_SNAPSHOT_MISMATCH: $(key) differs",
-                                        ),
-                                    )
-                            end
-                        end
+                    requested_policy = config.input.compatibility_policy
+                    config = _config_with_compatibility_policy(
+                        config,
+                        preparation.effective_compatibility_policy,
+                    )
+                    paths === nothing || (
+                        log_io = open_wannierization_log(
+                            paths.log,
+                            config,
+                            representation;
+                            compatibility = compatibility_report,
+                            restart = false,
+                            pdwf_resolved = pdwf_resolved,
+                        )
+                    )
+                catch exception
+                    native_reuse_preparation === nothing && rethrow()
+                    native_preflight_error = sprint(showerror, exception)
+                end
+                if native_reuse_preparation !== nothing
+                    _native_input_reuse_phase(false, "representation_operator_and_log") do
+                        native_preflight_error === nothing ||
+                            throw(ArgumentError(native_preflight_error))
                     end
-                    paw_scdm_input =
-                        if config.solver.initialization_backend isa
-                           Wannierization.PAWSCDMInitialization
-                            artifact = read_paw_scdm_input_artifact(
-                                something(config.solver.paw_scdm_input_hdf5),
-                            )
-                            ordinary = effective_wannierization_mode(config) == :ordinary
-                            artifact.content_authentication == "NOT_PERFORMED" || throw(
-                                ArgumentError(
-                                    "SCDM_INPUT_PRECONDITION: unsupported authentication contract",
-                                ),
-                            )
-                            if !ordinary
-                                config.input.wavefunction_gauge_hdf5 === nothing && throw(
-                                    ArgumentError(
-                                        "SCDM_INPUT_PRECONDITION: strict gauge HDF5 is required",
-                                    ),
-                                )
-                                IO.validate_scientific_source_collection(
-                                    Dict(
-                                        "GAUGE"=>abspath(
-                                            something(config.input.wavefunction_gauge_hdf5),
-                                        ),
-                                    ),
-                                    artifact.source_gauge_reference,
-                                )
-                                if config.input.band_representation_hdf5 !== nothing
-                                    IO.validate_scientific_source_collection(
-                                        Dict(
-                                            "REPRESENTATION"=>abspath(
-                                                something(config.input.band_representation_hdf5),
-                                            ),
-                                        ),
-                                        artifact.strict_representation_reference,
-                                    )
-                                elseif representation_source(config) != :detected
-                                    throw(
-                                        ArgumentError(
-                                            "SCDM_INPUT_PRECONDITION: representation input or detected rebuild required",
-                                        ),
-                                    )
-                                end
-                                authority = get(
-                                    representation.conventions,
-                                    "authoritative_hamiltonian",
-                                    "native_dft",
-                                )
-                                authority_sha256 = get(
-                                    representation.conventions,
-                                    "authoritative_hamiltonian_sha256",
-                                    "LEGACY_NATIVE_DFT",
-                                )
-                                artifact.authoritative_hamiltonian == authority || throw(
-                                    ArgumentError(
-                                        "SCDM_INPUT_PRECONDITION: Hamiltonian authority differs",
-                                    ),
-                                )
-                                artifact.authoritative_hamiltonian_definition == authority_sha256 || throw(
-                                    ArgumentError(
-                                        "SCDM_INPUT_PRECONDITION: authority digest differs",
-                                    ),
-                                )
+                end
+                begin
+                    local scdm_only, need_native, native, amn, paw_scdm_input, upstream_diagnostics
+                    native_initializer_error = nothing
+                    try
+                        scdm_only =
+                            config.solver.initialization_backend isa
+                            Wannierization.PAWSCDMInitialization &&
+                            resolved_matrices.amn === nothing &&
+                            config.input.source === nothing
+                        need_native =
+                            config.solver.initialization == :amn &&
+                            !scdm_only &&
+                            resolved_matrices.amn === nothing &&
+                            precomputed_pdwf_amn === nothing
+                        native =
+                            need_native ?
+                            read_native_source(
+                                something(config.input.source);
+                                purpose = :physical_overlap,
+                            ) : nothing
+                        amn = if config.solver.initialization == :amn && !scdm_only
+                            if resolved_matrices.amn !== nothing
+                                resolved_matrices.amn
+                            elseif precomputed_pdwf_amn !== nothing
+                                precomputed_pdwf_amn
+                            else
+                                generate_amn(native, basis)
                             end
-                            artifact
                         else
                             nothing
                         end
-                    restart_result === nothing || _validate_restart_initializer_algorithm(
-                        config,
-                        frozen_masks,
-                        restart_result,
-                    )
-                    upstream_diagnostics = WannierizationDiagnostic[preparation.diagnostics...]
-                    restart_result === nothing ||
-                        append!(upstream_diagnostics, restart_result.diagnostics)
-                    if resolved_matrices.paw_result isa VASPPAWMatrixElementResult &&
-                       config.input.matrix_elements isa NativeVASPPAWMatrices
-                        append!(
-                            upstream_diagnostics,
-                            _native_vasp_paw_gate_diagnostics(
-                                resolved_matrices.paw_result,
-                                config.input.matrix_elements.thresholds,
-                            ),
-                        )
-                    end
-                    if resolved_matrices.paw_result isa Wannierization.QEPAWMatrixElementResult &&
-                       config.input.matrix_elements isa
-                       Union{NativeQEPAWMatrices, SymmetryCompletedQEPAWMatrices}
-                        append!(
-                            upstream_diagnostics,
-                            _native_qe_paw_gate_diagnostics(
-                                resolved_matrices.paw_result,
-                                config.input.matrix_elements.thresholds,
-                            ),
-                        )
-                    end
-                    if resolved_matrices.paw_result !== nothing &&
-                       !resolved_matrices.paw_result.passed
-                        push!(
-                            upstream_diagnostics,
-                            WannierizationDiagnostic(
-                                :NATIVE_PAW_QUALITY_STANDARD_CONTINUE,
-                                :warning,
-                                join(resolved_matrices.paw_result.diagnostics, "; ");
-                                context = Dict(
-                                    "stage" => "matrix_preparation",
-                                    "gate_result" => "FAIL",
-                                    "action" => "CONTINUE_STANDARD",
-                                ),
-                            ),
-                        )
-                    end
-                    durable_observer =
-                        paths === nothing ? nothing :
-                        wannierization_observer(
-                            config,
-                            representation,
-                            paths,
-                            log_io,
-                            operator_profile_checkpoint_summary,
-                        )
-                    observer = if durable_observer === nothing
-                        config.runtime.iteration_observer
-                    else
-                        function (summary, state, history, diagnostics)
-                            iteration_label =
-                                hasproperty(summary, :iteration) ?
-                                string(summary.iteration) : "NOT_RECORDED"
-                            failure_iteration[] = iteration_label
-                            failure_substage_id[] =
-                                hasproperty(summary, :optimizer_phase) ?
-                                string(summary.optimizer_phase) : "solver_iteration"
-                            failure_last_operation[] = "accepted_iteration_$(iteration_label)"
-                            stage_boundary =
-                                hasproperty(summary, :completed_stage) &&
-                                summary.completed_stage == :disentanglement &&
-                                summary.optimizer_phase == :localization
-                            accepted_step =
-                                config.solver.stage_controls === nothing ?
-                                summary.iteration :
-                                summary.completed_stage == :disentanglement ?
-                                summary.z_steps : summary.u_steps
-                            checkpoint_due =
-                                stage_boundary || (
-                                    config.checkpoint.num_dump_cycles > 0 &&
-                                    accepted_step > 0 &&
-                                    accepted_step % config.checkpoint.num_dump_cycles == 0
+                        paw_scdm_input =
+                            if config.solver.initialization_backend isa
+                               Wannierization.PAWSCDMInitialization
+                                artifact = read_paw_scdm_input_artifact(
+                                    something(config.solver.paw_scdm_input_hdf5),
                                 )
-                            report_due = (
-                                stage_boundary || (
-                                    config.runtime.num_print_cycles > 0 &&
-                                    accepted_step > 0 &&
-                                    accepted_step % config.runtime.num_print_cycles == 0
+                                ordinary = effective_wannierization_mode(config) == :ordinary
+                                artifact.content_authentication == "NOT_PERFORMED" || throw(
+                                    ArgumentError(
+                                        "SCDM_INPUT_PRECONDITION: unsupported authentication contract",
+                                    ),
                                 )
-                            )
-                            if checkpoint_due || report_due
-                                # This callback already participates in the solver's
-                                # original observer-error protocol; do not introduce
-                                # a root-only MPI collective here.
-                                if native_reuse_preparation !== nothing && mpi_execution
-                                    _validate_native_input_view_lifetimes(
-                                        native_reuse_preparation.shared_views,
+                                if !ordinary
+                                    config.input.wavefunction_gauge_hdf5 === nothing && throw(
+                                        ArgumentError(
+                                            "SCDM_INPUT_PRECONDITION: strict gauge HDF5 is required",
+                                        ),
+                                    )
+                                    IO.validate_scientific_source_collection(
+                                        Dict(
+                                            "GAUGE" => abspath(
+                                                something(config.input.wavefunction_gauge_hdf5),
+                                            ),
+                                        ),
+                                        artifact.source_gauge_reference,
+                                    )
+                                    if config.input.band_representation_hdf5 !== nothing
+                                        IO.validate_scientific_source_collection(
+                                            Dict(
+                                                "REPRESENTATION" => abspath(
+                                                    something(
+                                                        config.input.band_representation_hdf5,
+                                                    ),
+                                                ),
+                                            ),
+                                            artifact.strict_representation_reference,
+                                        )
+                                    elseif representation_source(config) != :detected
+                                        throw(
+                                            ArgumentError(
+                                                "SCDM_INPUT_PRECONDITION: representation input or detected rebuild required",
+                                            ),
+                                        )
+                                    end
+                                    authority = get(
+                                        representation.conventions,
+                                        "authoritative_hamiltonian",
+                                        "native_dft",
+                                    )
+                                    authority_sha256 = get(
+                                        representation.conventions,
+                                        "authoritative_hamiltonian_sha256",
+                                        "LEGACY_NATIVE_DFT",
+                                    )
+                                    artifact.authoritative_hamiltonian == authority || throw(
+                                        ArgumentError(
+                                            "SCDM_INPUT_PRECONDITION: Hamiltonian authority differs",
+                                        ),
+                                    )
+                                    artifact.authoritative_hamiltonian_definition ==
+                                    authority_sha256 || throw(
+                                        ArgumentError(
+                                            "SCDM_INPUT_PRECONDITION: authority digest differs",
+                                        ),
                                     )
                                 end
-                                durable_diagnostics = _unique_construction_diagnostics(
-                                    vcat(diagnostics, upstream_diagnostics),
-                                )
-                                durable_observer(summary, state, history, durable_diagnostics)
+                                artifact
+                            else
+                                nothing
                             end
-                            config.runtime.iteration_observer === nothing ||
-                                config.runtime.iteration_observer(
-                                    summary,
-                                    state,
-                                    history,
-                                    diagnostics,
-                                )
+                        upstream_diagnostics =
+                            WannierizationDiagnostic[preparation.diagnostics...]
+                        if resolved_matrices.paw_result isa VASPPAWMatrixElementResult &&
+                           config.input.matrix_elements isa NativeVASPPAWMatrices
+                            append!(
+                                upstream_diagnostics,
+                                _native_vasp_paw_gate_diagnostics(
+                                    resolved_matrices.paw_result,
+                                    config.input.matrix_elements.thresholds,
+                                ),
+                            )
+                        end
+                        if resolved_matrices.paw_result isa
+                           Wannierization.QEPAWMatrixElementResult &&
+                           config.input.matrix_elements isa NativeQEPAWMatrices
+                            append!(
+                                upstream_diagnostics,
+                                _native_qe_paw_gate_diagnostics(
+                                    resolved_matrices.paw_result,
+                                    config.input.matrix_elements.thresholds,
+                                ),
+                            )
+                        end
+                        if resolved_matrices.paw_result !== nothing &&
+                           !resolved_matrices.paw_result.passed
+                            push!(
+                                upstream_diagnostics,
+                                WannierizationDiagnostic(
+                                    :NATIVE_PAW_QUALITY_STANDARD_CONTINUE,
+                                    :warning,
+                                    join(resolved_matrices.paw_result.diagnostics, "; ");
+                                    context = Dict(
+                                        "stage" => "matrix_preparation",
+                                        "gate_result" => "FAIL",
+                                        "action" => "CONTINUE_STANDARD",
+                                    ),
+                                ),
+                            )
+                        end
+                    catch exception
+                        native_reuse_preparation === nothing && rethrow()
+                        native_initializer_error = sprint(showerror, exception)
+                    end
+                    if native_reuse_preparation !== nothing
+                        _native_input_reuse_phase(false, "initializer_and_observer") do
+                            native_initializer_error === nothing ||
+                                throw(ArgumentError(native_initializer_error))
                         end
                     end
-                catch exception
-                    native_reuse_preparation === nothing && rethrow()
-                    native_initializer_error = sprint(showerror, exception)
-                end
-                if native_reuse_preparation !== nothing
-                    _native_input_reuse_phase(mpi_execution, "initializer_and_observer") do
-                        native_initializer_error === nothing ||
-                            throw(ArgumentError(native_initializer_error))
-                    end
-                end
-                failure_stage[] = "solver"
-                failure_substage_id[] = "solver_initialization"
-                failure_last_operation[] = "representation_prepared"
-                if native_reuse_preparation !== nothing && mpi_execution
-                    _native_input_reuse_phase(mpi_execution, "shared_native_before_solver") do
-                        _validate_native_input_view_lifetimes(native_reuse_preparation.shared_views)
-                    end
-                end
-                solved = solve_symmetry_adapted_wannierization(
-                    config,
-                    representation,
-                    eig,
-                    mmn,
-                    plan;
-                    amn,
-                    restart = restart_result === nothing ? nothing : restart_result.v_matrix,
-                    restart_state = restart_result === nothing ? nothing :
-                                    restart_result.restart_state,
-                    restart_history = restart_result === nothing ?
-                                      WannierizationIteration[] : restart_result.history,
-                    restart_input_summary = restart_result === nothing ?
-                                            Dict{String, String}() :
-                                            restart_result.input_summary,
-                    observer,
-                    compatibility_report,
-                    paw_scdm_input,
-                    terminal_postprocess_result = terminal_profile_posthoc ?
-                                                  restart_result : nothing,
-                )
-                if (native_reuse_preparation !== nothing || terminal_profile_posthoc) &&
-                   restart_result !== nothing &&
-                   restart_result.status in
-                   (COMPLETED, COMPLETED_WITH_WARNINGS, Wannierization.MAX_ITERATIONS)
-                    # Full operators may be added to a retained terminal H/r gauge,
-                    # but this posthoc operation may not relabel its convergence or
-                    # change a single accepted optimizer value.
-                    solved.status == restart_result.status &&
-                    isequal(solved.v_matrix, restart_result.v_matrix) &&
-                    isequal(
-                        solved.wannier_centers_cartesian,
-                        restart_result.wannier_centers_cartesian,
-                    ) &&
-                    isequal(solved.spreads_angstrom2, restart_result.spreads_angstrom2) &&
-                    length(solved.history) == length(restart_result.history) ||
-                        throw(ArgumentError("NATIVE_OPERATOR_POSTHOC_ACCEPTED_STATE_CHANGED"))
-                end
-                failure_last_operation[] = "solver_completed"
-                summary = Dict{String, String}(solved.input_summary)
-                merge!(summary, operator_profile_checkpoint_summary)
-                for (key, value) in representation.conventions
-                    startswith(key, "operation_selection_") && (summary[key] = value)
-                end
-                summary["construction_policy"] = String(config.input.construction_policy)
-                summary["quality_review_recommended"] = string(
-                    get(summary, "construction_quality_failed", "false") == "true" ||
-                    !(solved.status in (COMPLETED, COMPLETED_WITH_WARNINGS)),
-                )
-                summary["construction_gauge_metrics_json"] =
-                    get(representation.conventions, "construction_gauge_metrics_json", "")
-                summary["compatibility_policy_requested"] = String(requested_policy)
-                summary["compatibility_policy_effective"] =
-                    String(preparation.effective_compatibility_policy)
-                summary["symmetry_tolerance"] = string(config.input.symmetry_tolerance)
-                summary["symmetry_tolerance_status"] =
-                    String(preparation.symmetry_tolerance_status)
-                if hasproperty(resolved_matrices, :accepted_matrix_reference)
-                    summary["native_matrix_acceptance_json"] =
-                        JSON3.write(resolved_matrices.accepted_matrix_reference)
-                end
-                summary["matrix_element_source"] = resolved_matrices.source_kind
-                summary["matrix_element_content_authentication"] = "NOT_PERFORMED"
-                summary["matrix_element_gauge_provenance_file"] =
-                    resolved_matrices.gauge_provenance_file === nothing ? "" :
-                    abspath(resolved_matrices.gauge_provenance_file)
-                if solved.restart_state !== nothing &&
-                   size(solved.v_matrix) == (
-                    size(representation.energies_ev, 1),
-                    num_wannier,
-                    size(representation.energies_ev, 2),
-                )
-                    link_diagnostics = wannier_gauge_link_diagnostics(
-                        solved.v_matrix,
+                    failure_stage[] = "solver"
+                    failure_substage_id[] = "solver_initialization"
+                    failure_last_operation[] = "representation_prepared"
+                    solved = solve_wannierization_config(
+                        config,
+                        representation,
+                        eig,
                         mmn,
-                        solved.restart_state.stencil.weights,
+                        plan;
+                        amn,
+                        raw_amn = raw_amn_for_pdwf,
+                        compatibility_report,
+                        paw_scdm_input,
+                        clean_window_sewing,
+                        window_sewing_clean_tolerance,
+                        pdwf_resolved,
                     )
-                    record_wannier_gauge_link_summary!(summary, link_diagnostics)
+                    failure_last_operation[] = "solver_completed"
+                    summary = Dict{String, String}(solved.input_summary)
+                    merge!(summary, operator_profile_checkpoint_summary)
+                    for (key, value) in representation.conventions
+                        startswith(key, "operation_selection_") && (summary[key] = value)
+                    end
+                    summary["construction_policy"] = String(config.input.construction_policy)
+                    summary["quality_review_recommended"] = string(
+                        get(summary, "construction_quality_failed", "false") == "true" ||
+                        !(solved.status in (COMPLETED, COMPLETED_WITH_WARNINGS)),
+                    )
+                    summary["construction_gauge_metrics_json"] =
+                        get(representation.conventions, "construction_gauge_metrics_json", "")
+                    summary["compatibility_policy_requested"] = String(requested_policy)
+                    summary["compatibility_policy_effective"] =
+                        String(preparation.effective_compatibility_policy)
+                    summary["symmetry_tolerance"] = string(config.input.symmetry_tolerance)
+                    summary["symmetry_tolerance_status"] =
+                        String(preparation.symmetry_tolerance_status)
+                    if hasproperty(resolved_matrices, :accepted_matrix_reference)
+                        summary["native_matrix_acceptance_json"] =
+                            JSON3.write(resolved_matrices.accepted_matrix_reference)
+                    end
+                    summary["matrix_element_source"] = resolved_matrices.source_kind
+                    summary["matrix_element_content_authentication"] = "NOT_PERFORMED"
+                    summary["matrix_element_gauge_provenance_file"] =
+                        resolved_matrices.gauge_provenance_file === nothing ? "" :
+                        abspath(resolved_matrices.gauge_provenance_file)
+                    if solved.restart_state !== nothing &&
+                       size(solved.v_matrix) == (
+                        size(representation.energies_ev, 1),
+                        num_wannier,
+                        size(representation.energies_ev, 2),
+                    )
+                        want_tb_links =
+                            paths !== nothing && (
+                                original_config.output.write_model_tb ||
+                                !isempty(original_config.output.tb_output_formats)
+                            )
+                        if want_tb_links
+                            gauge_links_for_tb = Array{ComplexF64, 4}(
+                                undef,
+                                num_wannier,
+                                num_wannier,
+                                mmn.num_neighbors,
+                                size(representation.energies_ev, 2),
+                            )
+                        end
+                        link_diagnostics = wannier_gauge_link_diagnostics(
+                            solved.v_matrix,
+                            mmn,
+                            solved.restart_state.stencil.weights;
+                            store_links = gauge_links_for_tb,
+                        )
+                        record_wannier_gauge_link_summary!(summary, link_diagnostics)
+                    end
+                    summary["constraint_operation_scope"] = String(scope)
+                    summary["constraint_operation_parent_indices"] =
+                        join(scoped.parent_operation_indices, ',')
+                    if scope != :full
+                        summary["symmetry_ablation_classification"] = "DIAGNOSTIC_SYMMETRY_ABLATION"
+                    end
+                    diagnostics = _unique_construction_diagnostics(
+                        vcat(solved.diagnostics, upstream_diagnostics),
+                    )
+                    updated_wannierization_result(solved; input_summary = summary, diagnostics)
                 end
-                summary["constraint_operation_scope"] = String(scope)
-                summary["constraint_operation_parent_indices"] =
-                    join(scoped.parent_operation_indices, ',')
-                if scope != :full
-                    summary["symmetry_ablation_classification"] = "DIAGNOSTIC_SYMMETRY_ABLATION"
-                end
-                diagnostics = _unique_construction_diagnostics(
-                    vcat(solved.diagnostics, upstream_diagnostics),
-                )
-                updated_wannierization_result(solved; input_summary = summary, diagnostics)
             end
         catch exception
             backtrace = catch_backtrace()
@@ -3828,11 +3265,6 @@ function _construct_wannierization_workflow(
             )
         end
         result = timed.value
-        if native_reuse_preparation !== nothing && mpi_execution
-            _native_input_reuse_phase(mpi_execution, "shared_native_before_persistence") do
-                _validate_native_input_view_lifetimes(native_reuse_preparation.shared_views)
-            end
-        end
         policy_summary = copy(result.input_summary)
         policy_summary["construction_policy"] = String(original_config.input.construction_policy)
         policy_summary["ordinary_calculation_policy_version"] = "1.0"
@@ -3846,15 +3278,6 @@ function _construct_wannierization_workflow(
         policy_summary["model_qualification"] = "COMPUTATION_READY"
         policy_summary["construction_quality_failed"] = string(quality_failed)
         result = updated_wannierization_result(result; input_summary = policy_summary)
-        if mpi_execution
-            terminal = _result_for_terminal_persistence(result)
-            agree_terminal_checkpoint_definition(
-                terminal;
-                comm = MPI.COMM_WORLD,
-                reference_root = original_config.checkpoint.reference_root,
-            )
-            MPI.Barrier(MPI.COMM_WORLD)
-        end
         checkpoint_path = nothing
         packed_path = nothing
         exported_operators = nothing
@@ -3864,9 +3287,6 @@ function _construct_wannierization_workflow(
         diagnostics = WannierizationDiagnostic[result.diagnostics...]
         outcome_summary = Dict{String, String}(result.input_summary)
         accepted_state_gate = accepted_state_tb_export_gate(result, original_config)
-        # Preserve the primary failure reason: a hard input/IO failure (or an
-        # identity/provenance/contract blocking error already recorded on the
-        # result) must not be overwritten by a secondary export gate.
         primary_failure_reason = _primary_terminal_failure_reason(result)
         if primary_failure_reason === nothing
             outcome_summary["model_availability"] =
@@ -3893,7 +3313,7 @@ function _construct_wannierization_workflow(
         end
         result = updated_wannierization_result(result; input_summary = outcome_summary)
         terminal_state = true
-        if paths !== nothing && paths.checkpoint!==nothing
+        if paths !== nothing && paths.checkpoint !== nothing
             try
                 result = _with_wannierization_eligibility(
                     _result_for_terminal_persistence(result),
@@ -3938,11 +3358,12 @@ function _construct_wannierization_workflow(
                         operator_target_contract = operator_target_contract_for_tb,
                         return_operators = true,
                         resolved_profile_sources = resolved_profile_sources_for_export[],
+                        operator_profile_snapshot_reference = operator_profile_snapshot_reference_for_tb[],
+                        precomputed_links = gauge_links_for_tb,
                     )
+                gauge_links_for_tb = nothing
                 outcome_summary = Dict{String, String}(result.input_summary)
                 merge!(outcome_summary, export_metadata)
-                original_config.checkpoint.recovery == :export &&
-                    (outcome_summary["export_recovery_status"] = "EXPORTED")
                 result = updated_wannierization_result(result; input_summary = outcome_summary)
             catch exception
                 push!(
@@ -3958,8 +3379,6 @@ function _construct_wannierization_workflow(
                 outcome_summary["model_availability"] = "UNAVAILABLE"
                 outcome_summary["accepted_state_export_gate_reason"] = "TB_EXPORT_FAILED: $(sprint(showerror, exception))"
                 outcome_summary["tb_export_failure_class"] = "FATAL_INTEGRITY"
-                original_config.checkpoint.recovery == :export &&
-                    (outcome_summary["export_recovery_status"] = "FAILED")
                 outcome_summary["numerical_quality"] =
                     get(outcome_summary, "numerical_quality", "INVALID_ACCEPTED_STATE")
                 result = updated_wannierization_result(result; input_summary = outcome_summary)
@@ -3974,7 +3393,6 @@ function _construct_wannierization_workflow(
                 input_summary = result.input_summary,
             )
         elseif original_config.output.final_tb_symmetry_report_enabled !== true
-            # Posthoc qualification is opt-in; absence of a check is never a PASS.
             tb_symmetry_unavailable(
                 "EXPLICIT_SYMMETRY_CHECK_NOT_REQUESTED",
                 hamiltonian_covariance_threshold;
@@ -3996,13 +3414,38 @@ function _construct_wannierization_workflow(
                         diagnostic_plan = context.plan
                     end
                 end
-                if diagnostic_plan!==nothing
-                    summary=copy(result.input_summary)
-                    summary["final_tb_checked_operation_count"]=string(
-                        length(diagnostic_plan.operations),
-                    )
-                    result=updated_wannierization_result(result; input_summary = summary)
+                if diagnostic_plan !== nothing
+                    summary = copy(result.input_summary)
+                    summary["final_tb_checked_operation_count"] =
+                        string(length(diagnostic_plan.operations))
+                    result = updated_wannierization_result(result; input_summary = summary)
                 end
+                lo_f = Float64(something(original_config.input.frozen_min_ev, -Inf))
+                hi_f = Float64(something(original_config.input.frozen_max_ev, Inf))
+                ref_window =
+                    !isnan(lo_f) &&
+                    !isnan(hi_f) &&
+                    lo_f <= hi_f &&
+                    (isfinite(lo_f) || isfinite(hi_f)) ? (lo_f, hi_f) : nothing
+                sawf_mode = effective_wannierization_mode(original_config) == :symmetry_adapted
+                frame_iso =
+                    sawf_mode ?
+                    tryparse(Float64, get(result.input_summary, "hard_gate_isometry", "")) :
+                    nothing
+                frame_frz =
+                    sawf_mode ?
+                    tryparse(Float64, get(result.input_summary, "hard_gate_frozen", "")) :
+                    nothing
+                frame_cov =
+                    sawf_mode ?
+                    tryparse(Float64, get(result.input_summary, "hard_gate_covariance", "")) :
+                    nothing
+                # Tier-2 frame pre-gate covariance limit (hard-capped by TB_TIER2_FRAME_COVARIANCE_CAP = 1e-9);
+                # this does not reflect relaxed warn-and-continue solver tolerances and does not alter Tier-1.
+                frame_cov_tol =
+                    sawf_mode ?
+                    max(Float64(original_config.input.representation_tolerance), 1.0e-9) :
+                    nothing
                 qualify_exported_wannierization_tb(
                     packed_path,
                     something(exported_operators),
@@ -4010,6 +3453,11 @@ function _construct_wannierization_workflow(
                     diagnostic_plan;
                     hamiltonian_covariance_threshold,
                     persist_hdf5 = false,
+                    reference_energy_window_ev = ref_window,
+                    frame_isometry_residual = frame_iso,
+                    frame_frozen_residual = frame_frz,
+                    frame_covariance_residual = frame_cov,
+                    frame_covariance_tolerance = frame_cov_tol,
                 )
             catch exception
                 push!(
@@ -4110,14 +3558,11 @@ function _construct_wannierization_workflow(
                 isopen(log_io) && close(log_io)
             end
         end
-        # All ranks observe a rank-zero report failure before leaving the workflow.
-        mpi_execution &&
-            (report_error = MPI.bcast(root_process ? report_error : nothing, 0, MPI.COMM_WORLD))
-        report_error===nothing || error("model report write failed: $report_error")
+        report_error === nothing || error("model report write failed: $report_error")
         return result
     finally
         if @isdefined(log_io)
-            log_io===nothing || !isopen(log_io) || close(log_io)
+            log_io === nothing || !isopen(log_io) || close(log_io)
         end
     end
 end

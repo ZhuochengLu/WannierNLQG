@@ -2,24 +2,55 @@
 
 The text frontend constructs the existing public TaskConfig and calls its public run. It does not implement response formulas, a separate task registry, or an MPI launcher. File parsing and record writing belong to IO; configuration resolution belongs to Runtime.
 
-Run the Julia user entrypoint with the package environment:
+From the package root, list tasks and create a spin Hall template.
 
 ```bash
-julia --project=/path/to/package /path/to/package/scripts/wanniernlqg.jl init input.toml
-julia --project=/path/to/package /path/to/package/scripts/wanniernlqg.jl check input.toml
-julia --project=/path/to/package /path/to/package/scripts/wanniernlqg.jl explain input.toml --verbose
-julia --project=/path/to/package /path/to/package/scripts/wanniernlqg.jl run input.toml --records records
+julia --project=. scripts/wanniernlqg.jl list-tasks
+julia --project=. scripts/wanniernlqg.jl init input.toml --task SHC
 ```
+
+Fill in the model and physical parameters before checking and running the task.
+
+```bash
+julia --project=. scripts/wanniernlqg.jl check input.toml
+julia --project=. scripts/wanniernlqg.jl explain input.toml --verbose
+julia --project=. scripts/wanniernlqg.jl run input.toml --records records
+```
+
+Use `--sampling KIND`, `--source KIND` and `--json` to filter and format the task list.
+
+`list-tasks` (and the exported Julia API `list_tasks(; sampling=nothing, source=nothing)`) queries the live task, operator-requirement, response-symmetry, and nonorthogonal registries directly so supported tasks, short labels, samplings, methods, and required operators stay synchronized with the runtime.
+
+`init` (and the exported Julia API `init_template(path; overwrite=false, ...)`) creates a schema-faithful TOML template without fabricating physical defaults (such as Fermi energy, temperature, photon energies, or k-mesh sizes). Bare `init input.toml` and preparation workflow templates (`--workflow`, `--workflow-mode`) keep their existing behavior. For response templates:
+
+- `--task SPEC` may be repeated or comma-separated (for example `--task shift_current,shg`). When selected tasks share one physical-axis family, commented placeholders appear under `[response]`; when tasks require distinct axes, placeholders are placed inside each `[response.tasks.<id>]` section.
+- `--method METHOD` validates against the registered methods for every requested task. When omitted, `Conventional` is selected if registered, otherwise the unique registered method; ambiguous multi-method tasks (such as `shift_vector` / `SVK`) require an explicit `--method`.
+- `--sampling KIND` selects `bz_mesh`, `k_slice`, `k_region`, or `k_path`. If omitted, `init` selects `k_path` for band structure alone and `k_slice` when each task uses a slice label or names a quantity available only on slices. Otherwise it defaults to `bz_mesh`. All tasks must support the selected sampling.
+- `--source KIND` selects `wannier`, `openmx`, `abacus`, or `julia`.
+- `--symmetry VALUE` accepts `none` (equivalent to omitting symmetry), `reduced`, `full`, or an explicit response-symmetry JSON path. Placeholder modes (`reduced` and `full`) emit all three symmetry keys commented out with an explicit reminder to uncomment them together; active symmetry options are rejected on `k_path`, nonorthogonal `openmx`/`abacus` models, and unsupported tasks.
+- `--from-model PATH` performs a strictly read-only metadata probe of a Packed `.h5` operator bundle (manifest only), Wannier text TB file (bounded header only), nonorthogonal `.scfout` file (`source = "openmx"`, header only), or sparse-CSR NAO case/`OUT.*` directory, `STRU`, or `data-HR-sparse_SPIN0.csr` (`source = "abacus"`, header/`STRU`/`INPUT`/`.orb` only) to detect source format, legal methods, and required companion/spin declarations without verifying full numerical payloads or fabricating physical parameters. For legacy text-TB spin-current tasks (`SSC`/`ISC`), `--from-model` requires a path ending in `_tb.dat` with a nonempty seed stem matching the `seedname * "_tb.dat"` contract; for legacy text-TB `SHC`/`SHCK`, `--from-model` switches the template to `input_semantics = "defined_finite_model"` with `spin_enabled = true` and explicit pending `spin_file` and `checkpoint_file` (complete `sHu`/`sIu` `SHC`/`SHCK` requires a six-operator Packed `.h5` bundle). For spinful `scfout_v3` and sparse-CSR `nspin = 2`/`4` inputs, `magnetic_state` and `spin_orbit_coupling` remain explicit pending inputs until supplied (`check` returns exit 2). For H/S-only sparse-CSR inputs without `data-rR-sparse.csr`, only `band_structure` (`k_path`) is admitted.
+- `init` and `init_template` refuse to overwrite an existing destination unless `overwrite=true` is passed in Julia, and unconditionally refuse to write over any model, companion (`STRU`/`INPUT`/CSR/`.orb`), or symmetry input file supplied via `--from-model` or `--symmetry` (even through symbolic links).
 
 The template deliberately omits model files, occupation, temperature, photon energies and sampling dimensions. Fill these physical parameters before running. check returns exit 2 for pending required input, exit 1 for invalid input, and exit 0 for validated configuration. Configuration validation does not establish scientific convergence or complete payload qualification. It performs no matrix integration or MPI initialization.
 
-User TOML has no `schema_version` field; providing it is an unknown-key error. Record, checkpoint and operator-model schemas are independent and validated by their own consumers. `model`, `response` and `output` are tables, and each `[response.tasks.<name>]` table defines one task. The table name is its task ID; a redundant internal `id` is rejected. All 63 registered method/calculation combinations across the response/Band families are expressible through the same public typed configuration. Registration does not grant missing model operators, extra algorithms or material qualification. Sampling is shared BZMesh, KSlice, KRegion or KPath. Unknown fields and per-task sampling/execution overrides are rejected.
+User TOML has no `schema_version` field; providing it is an unknown-key error. Record, checkpoint and operator-model schemas are independent and validated by their own consumers. `model`, `response` and `output` are tables, and each `[response.tasks.<name>]` table defines one task. The table name is its task ID; a redundant internal `id` is rejected. All 67 registered method/calculation combinations across the response/Band families are expressible through the same public typed configuration. Registration does not grant missing model operators, extra algorithms or material qualification. Sampling is shared BZMesh, KSlice, KRegion or KPath. Unknown fields and per-task sampling/execution overrides are rejected.
 
-An omitted method selects Conventional when registered for the actual sampling, otherwise the unique registered method. Multiple remaining methods require an explicit choice. An omitted backend requests auto; Band paths and paired photon paths resolve that request to their supported Direct evaluator with DERIVED provenance. Explicit invalid factors still fail. Auto does not search for an optimal FFT layout. Only all-Integral tasks without slice/path/region intent can default `sampling.kind` to `bz_mesh`; meshes and physical geometry remain explicit. For a KSlice single component, Cartesian axis bounds follow the component; an omitted `spatial_dimension` does not block yz/xz observations. FullTensor Integral axis counts and Band periodic axes retain their own meaning.
+An omitted method selects Conventional when registered for the actual sampling, otherwise the unique registered method. Multiple remaining methods require an explicit choice. An omitted backend requests auto; Band paths and paired photon paths resolve that request to their supported Direct evaluator with DERIVED provenance. Explicit invalid factors still fail. Auto does not search for an optimal FFT layout. Only all-Integral tasks without slice/path/region intent can default `sampling.kind` to `bz_mesh`; meshes and physical geometry remain explicit. For a KSlice single component, Cartesian spatial axis bounds follow only the spatial component indices (spin-polarization indices such as `gamma = 3` in 2D `SHCK` or `ACSHCK` with `[1, 2, 3]` do not promote `spatial_dimension = 2` to 3); an omitted `spatial_dimension` does not block yz/xz observations. FullTensor Integral axis counts and Band periodic axes retain their own meaning.
 
 An explicit `output.system_name` wins. Otherwise its prefix comes from the actual Packed/TB file or seed, or the supplied native identity, with filename characters sanitized. It is not a guessed material name. Task-ID directories and existing output protection remain in effect.
 
-LT uses `fermi_energies_ev`, `temperature_k` and a `relaxation` table containing positive `gamma_intra_ev` and `gamma_inter_ev`. LOR uses the photon-energy axis, single Fermi energy, temperature and the same relaxation table. OM uses `fermi_energies_ev`, temperature and explicit `input_semantics`. Existing spectral FS controls and the KSlice single-Fermi-axis constraint remain mandatory. SHG accepts `output`/`response`; THG additionally accepts `formulation`. JC accepts `projection`. The removed `response_measure`, `sheet_axes` and `effective_thickness_angstrom` fields are rejected at both shared and task-local input boundaries; perform sheet/line/effective-thickness conversions in postprocessing. Defaults come from those existing constructors. Numerics accepts its current public names; symbolic selectors `fs_kind`, `prescription` and `occupation_derivative_mode` are TOML strings.
+LT uses `fermi_energies_ev`, `temperature_k` and a `relaxation` table containing positive `gamma_intra_ev` and `gamma_inter_ev`. LOR uses the photon-energy axis, single Fermi energy, temperature and the same relaxation table. OM uses `fermi_energies_ev`, temperature and explicit `input_semantics`.
+
+| Spin Hall task | Labels | Required fields | Optional fields |
+| --- | --- | --- | --- |
+| `spin_hall_conductivity` | `SHC`, `SHCK` | `fermi_energies_ev`, `temperature_k` | Nonnegative `broadening_ev` (default zero), `input_semantics` |
+| `ac_spin_hall_conductivity` | `ACSHC`, `ACSHCK` | `photon_energies_ev`, `fermi_energy_ev`, `temperature_k`, positive `broadening_ev` | `input_semantics` |
+
+Both use `"complete_spin_velocity"` by default. For a closed model with spin data use `"defined_finite_model"`. The `--from-model` spin Hall rules above apply to all four labels. `init shc.toml --task SHC,ACSHC` puts the distinct axes in separate task tables. For slices, use `--task SHCK`, `--task ACSHCK`, or `--task SHCK,ACSHCK` with or without `--sampling k_slice`. Use separate templates for integral and slice labels.
+
+All 17 energy-dependent `KSlice` quantities take one energy per task. Supply a one-element Fermi axis for `AHCK`, `LTK`, `OMK`, `BCDCK`, `BCQCK` and `SHCK` or a one-element photon axis for `LORK` and `ACSHCK`. To sample more energies, use separate task IDs or select an integral scan. Existing spectral Fermi-surface controls still apply.
+
+SHG accepts `output`/`response`; THG additionally accepts `formulation`. JC accepts `projection`. The removed `response_measure`, `sheet_axes` and `effective_thickness_angstrom` fields are rejected at both shared and task-local input boundaries; perform sheet/line/effective-thickness conversions in postprocessing. Defaults come from those existing constructors. Numerics accepts its current public names; symbolic selectors `fs_kind`, `prescription` and `occupation_derivative_mode` are TOML strings.
 
 Integral observations use `kind="full_tensor"` (or the existing supported `tensor_components` form), while KSlice uses `kind="kslice"` and `component`. Every observation uses the same optional `groups=[[...], ...]` arrays; group count, ordering and mathematical reduction are quantity-specific. For q=0 SC/IC, their existing spin counterparts and Jerk, omitted groups request the total response, and two groups are ordered source then target in both Integral and KSlice. For example, `groups=[[1,2],[3,4]]` selects transitions from the first group into the second. Numerical windows close the applicable complete groups before the response loop; explicit groups remain unchanged and excluded selected bands are errors. SC/IC retain their response grouping threshold; Jerk retains numerical-equality grouping without accepting a response threshold. Actual effective window ranges and evaluation counts are written to run metadata. Selection does not truncate virtual intermediate states.
 
@@ -159,7 +190,7 @@ photon_energy_num_points = 200
 
 Use the corresponding `fermi_energies_ev`, `fermi_energy_min_ev`, `fermi_energy_max_ev`, `fermi_energy_step_ev` or `fermi_energy_num_points` for the existing LT/OM scan axis. `fermi_energy_ev` remains a scalar for its existing consumers; it is never automatically subtracted from photon energy. Shared scalar and scan defaults may coexist when different tasks consume them. Each task receives only its own supported axis; irrelevant local fields fail. A shared field with no applicable task fails; a legal default overridden by a local value remains a legal shared declaration.
 
-Point counts include both endpoints and must be positive integers, excluding Bool. One point requires equal endpoints; more than one requires increasing endpoints. Step ranges use indexed generation and preserve the fixed spacing: 0..4 by .02 has 201 points; 0..1 by .3 stops at .9. A rounding-only endpoint excess of at most eight ulps at the endpoint/step scale (also bounded by 1e-9 of one step) is clamped to max. No shortened last interval is appended. Generated axes are limited to 1,000,000 points, finite Float64 values and strict increase; unresolved spacing or count overflow fails before allocation. The axis-expansion layer preserves explicit array order, duplicates and nonuniform spacing; it neither sorts nor deduplicates them. This is not a promise that every task accepts every preserved array. The current public AHC, LT, OM and Berry multipole scan-parameter constructors require their effective `fermi_energies_ev` axis to be nonempty, finite and strictly increasing without duplicates. The spectral result reader also checks its required scan-axis contract. These are consumer contracts, not a universal requirement for photon-energy arrays, every low-level response function or a pending draft configuration. Low-level functions retain their own documented domains and ordering behavior.
+Point counts include both endpoints and must be positive integers, excluding Bool. One point requires equal endpoints; more than one requires increasing endpoints. Step ranges use indexed generation and preserve the fixed spacing: 0..4 by .02 has 201 points; 0..1 by .3 stops at .9. A rounding-only endpoint excess of at most eight ulps at the endpoint/step scale (also bounded by 1e-9 of one step) is clamped to max. No shortened last interval is appended. Generated axes are limited to 1,000,000 points, finite Float64 values and strict increase; unresolved spacing or count overflow fails before allocation. The axis-expansion layer preserves explicit array order, duplicates and nonuniform spacing; it neither sorts nor deduplicates them. This is not a promise that every task accepts every preserved array. The current public AHC, LT, OM, DC SHC and Berry multipole scan-parameter constructors require their effective `fermi_energies_ev` axis to be nonempty, finite and strictly increasing without duplicates. The spectral result reader also checks its required scan-axis contract. These are consumer contracts, not a universal requirement for photon-energy arrays, every low-level response function or a configuration with pending inputs. Low-level functions retain their own documented domains and ordering behavior.
 
 A shared explicit Fermi array currently receives finite-element/type checks in axis expansion, while the applicable scan constructor checks the effective array after task-local replacement. This description does not add a new pre-override ordering or emptiness check.
 
@@ -187,11 +218,13 @@ Old nodes arrays of tables are rejected without compatibility parsing. Labels mu
 
 ## Preparation workflows
 
+For Wannier construction use one process, `initialization = "amn"` or `"random"`, and `num_dump_cycles = 0`. PDWF requires `initialization = "amn"` and valid external AMN or native PAW projections. Choosing `"random"` triggers `PROJECTABILITY_INPUT_PRECONDITION`. Remove legacy restart and export-recovery inputs. See [PDWF and checkpoint settings](WANNIERIZATION.md).
+
 Each file selects exactly one workflow. The supported preparation workflows are `wannierization` (ordinary or symmetry_adapted), `symmetrization` (projection), and `mesh_screening`. Removed gauge-aware modes and optimizers are not restored.
 
 The reader accepts only the documented normalized tables. Unsupported or mixed configuration layouts raise an error before execution.
 
-Use `init FILE --workflow wannierization --workflow-mode ordinary` or `symmetry_adapted`, or `init FILE --workflow symmetrization --workflow-mode projection`. Meaningful sections remain: `[source]`, `[structure]`, `[kmesh]`, `[basis]`, `[matrices]`, `[windows]`, `[solver]`, `[checkpoint]`, `[output]`. Advanced Wannier input controls live in `[input]`; nested solver controls keep their names. The six independent Z/U stage controls are direct `[solver]` keys. `[matrices.provider]` retains supported explicit matrix providers, `[source]` retains QE/VASP source constructors. Julia callbacks and in-memory objects stay in Julia. Polymorphic controls retain explicit `kind` discriminators.
+Use `init FILE --workflow wannierization --workflow-mode ordinary`, `symmetry_adapted`, `pdwf`, or `pdwf_sawf`, or `init FILE --workflow symmetrization --workflow-mode projection`. Meaningful sections remain: `[source]`, `[structure]`, `[kmesh]`, `[basis]`, `[matrices]`, `[windows]`, `[solver]`, `[checkpoint]`, `[output]`. `[windows]` accepts energy windows (`outer_min_ev`, `outer_max_ev`, `frozen_min_ev`, `frozen_max_ev`) and optional PDWF thresholds (`dis_proj_min`, `dis_proj_max`, or mutually exclusive `dis_proj_auto = true`; resolved automatic thresholds are materialized into `effective_config.toml` after execution for `0.0` replay). Advanced Wannier input controls live in `[input]`; nested solver controls keep their names. The six independent Z/U stage controls are direct `[solver]` keys. `[matrices.provider]` retains supported explicit matrix providers, `[source]` retains QE/VASP source constructors. Julia callbacks and in-memory objects stay in Julia. Polymorphic controls retain explicit `kind` discriminators.
 
 `[output].final_tb_symmetry_report_enabled` is a Boolean, default `false`. `true` runs the existing final TB check and reports its actual measurements; it is not a display-only switch. `profile` and `operator_tasks` are mutually exclusive. Projection retains `[model]`, `[symmetry]`, `[magnetic]`, `[validation]`, `[output]`, including auxiliary CHK/EIG/MMN/SPN, tolerances, support, cutoff and overwrite.
 
@@ -209,9 +242,9 @@ Direct 1D/2D native physical models are supplied through the existing Julia payl
 
 AHC, Linear Transport, Orbital Magnetization and the existing conductivity Berry multipoles accept `fermi_energy_ev` as a one-element static axis or `fermi_energies_ev` as an array/range. Supply only one form at each shared or task-local layer. An explicit local scalar, array or complete range replaces the entire shared axis. A malformed shared value is still an input error even when overridden. Optical response occupations retain their single `fermi_energy_ev`; this does not add optical Fermi scans. Effective input records use the canonical `fermi_energies_ev` array and retain the scalar origin in provenance.
 
-An explicit `output.response_output_digits` from 7 through 17 is the exact decimal precision requested of response writers. When omitted, the original defaults remain: ordinary and Berry-multipole output 7, SHG 12, spectral slices and linear-optical output 14, static vector integrals and Jerk/THG 16. Run metadata records the requested value separately from the resolved value; a mixed-family run may record per-task values. Low-precision files intentionally carry less numerical information than the in-memory response.
+An explicit `output.response_output_digits` from 7 through 17 is the exact decimal precision requested of response writers. When omitted, the original defaults remain: ordinary and Berry-multipole output 7, SHG 12, spectral slices and linear-optical output 14, static vector integrals and Jerk/THG 16, DC and AC spin Hall tables 17. Run metadata records the requested value separately from the resolved value; a mixed-family run may record per-task values. Low-precision files intentionally carry less numerical information than the in-memory response.
 
-## OpenMX import thresholds
+## Localized NAO import settings (`source = "openmx"` and `source = "abacus"`)
 
 For `model.source = "openmx"`, the existing reader thresholds can be set
 directly in `[model]`: `metric_relative_floor`, `representation_tolerance`,
@@ -222,6 +255,24 @@ The Hamiltonian threshold is in eV, the overlap threshold is dimensionless, and
 the position translation threshold is in Å. The generic fallback supplies the
 same number to these separate checks; it is not one shared physical unit.
 The effective configuration records the actual floor and dedicated thresholds.
+
+ABACUS CSR and OpenMX binary inputs share [localized NAO normalization](NONORTHOGONAL_LOCALIZED.md). H/S-only input preserves `position_r = nothing` and admits Band on `KPath`. The Julia `TaskConfig` keyword `copy_model` controls read-only sharing separately from raw-array retention.
+
+For `model.source = "abacus"`, specify `model_dir` (sparse-CSR case directory
+or `OUT.<suffix>` directory) or explicit `hr_file` (`data-HR-sparse_SPIN0.csr`),
+with optional `stru_file`, `sr_file`, `hr_spin1_file`, `rr_file`,
+`orbital_files`, `nspin` (`1`, `2`, or `4`), `magnetic_state`,
+`spin_orbit_coupling`, `operator_scope` (`"hamiltonian_overlap_position"` or
+`"hamiltonian_overlap"`), `orbital_order` (`"canonical_real_sh"` or
+`"abacus_native"`), `unit_convention` (`"abacus_native"` or
+`"codata_2018_ry_bohr"`), `wannier_center_convention`, `retain_raw`, byte
+budgets, and the same metric/representation thresholds above. Spinful
+`nspin = 2` and `nspin = 4` inputs require explicit `magnetic_state` and
+`spin_orbit_coupling` (omitting either keeps the configuration pending).
+When `data-rR-sparse.csr` is absent or `operator_scope = "hamiltonian_overlap"`
+is declared, `Band` (`k_path`) is admitted while optical, transport, and
+geometric tasks fail closed. Resolved `effective_config.toml` files pin all
+discovered paths, output root, and settings for lossless cross-directory replay.
 
 The low-level `write_real_space_operator_bundle` Julia writer uses its actual
 validated operator inventory. Its former `profile`, `operator_tasks`, `symmetry`,

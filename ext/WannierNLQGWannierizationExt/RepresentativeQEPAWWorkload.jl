@@ -67,11 +67,3 @@ import WannierNLQG, MPI
         rm(output; recursive = true)
     end
 end
-
-# The real audit workload belongs to the five-trigger sibling extension. Actual
-# cold traces show this registered public target still compiling in its owner.
-# An owner-local stable API declaration is the bounded residual experiment.
-precompile(
-    resolve_wannierization_entrypoint(:audit_paw_block_partitions),
-    (WannierNLQG.Wannierization.PAWBlockPartitionAuditConfig,),
-)

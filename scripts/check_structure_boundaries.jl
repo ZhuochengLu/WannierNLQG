@@ -10,6 +10,15 @@ using .ArchitectureContracts
 const ROOT = normpath(joinpath(@__DIR__, ".."))
 const SRC = joinpath(ROOT, "src")
 const EXT = joinpath(ROOT, "ext")
+const LIB = joinpath(ROOT, "lib")
+const RESPONSE_SRC = joinpath(LIB, "WannierNLQGResponses", "src")
+const BASE_SRC = joinpath(LIB, "WannierNLQGBase", "src")
+
+# Shared facade layers retain their own source ownership after package extraction.
+layer_root(layer) =
+    layer in ("Core", "IO", "SymmetryFoundation", "WannierProjection") ? joinpath(BASE_SRC, layer) :
+    layer in ("MatrixElements", "Responses", "Runtime") ? joinpath(RESPONSE_SRC, layer) :
+    joinpath(SRC, layer)
 const HAN_CODEPOINT_RANGES = (
     (0x3400, 0x4dbf),
     (0x4e00, 0x9fff),
@@ -176,56 +185,56 @@ end
 
 required_files = [
     "docs/ARCHITECTURE_IMPLEMENTATION_INVENTORY.md",
-    "src/Core/Core.jl",
-    "src/Core/Constants.jl",
-    "src/Core/Models.jl",
-    "src/Core/RealSpaceOperators.jl",
-    "src/Core/OperatorTaskRequirements.jl",
-    "src/Core/Coordinates.jl",
-    "src/Core/CalculationUtils.jl",
-    "src/IO/IO.jl",
-    "src/IO/WannierTB.jl",
-    "src/IO/WannierTBWriter.jl",
-    "src/IO/WannierHR.jl",
-    "src/IO/SpinReaders.jl",
-    "src/IO/SpinVelocityReaders.jl",
-    "src/IO/RealSpaceOperatorBundles.jl",
-    "src/IO/ResultWriters.jl",
-    "src/IO/BandStructureWriters.jl",
-    "src/MatrixElements/MatrixElementsModule.jl",
-    "src/MatrixElements/Interpolated/MatrixElementPlan.jl",
-    "src/MatrixElements/Interpolated/MatrixElementWorkspace.jl",
-    "src/MatrixElements/Interpolated/MixedFourierMatrixElements.jl",
-    "src/MatrixElements/Interpolated/HamiltonianMatrixElements.jl",
-    "src/MatrixElements/Interpolated/PositionMatrixElements.jl",
-    "src/MatrixElements/Interpolated/SpinMatrixElements.jl",
-    "src/MatrixElements/Interpolated/SpinVelocityMatrixElements.jl",
-    "src/MatrixElements/Interpolated/WannierPairWignerSeitzTransforms.jl",
-    "src/MatrixElements/Interpolated/WannierDerivativeOperators.jl",
-    "src/MatrixElements/ModelTransforms.jl",
-    "src/MatrixElements/ProjectorMatrixElements.jl",
-    "src/MatrixElements/GeometricLoopMatrixElements.jl",
-    "src/MatrixElements/Interfaces.jl",
-    "src/SymmetryFoundation/SymmetryFoundation.jl",
-    "src/SymmetryFoundation/SymmetryDetectionContracts.jl",
-    "src/SymmetryFoundation/SymmetryModels.jl",
-    "src/SymmetryFoundation/HighSymmetryBandPaths.jl",
-    "src/SymmetryFoundation/BandRepresentationModels.jl",
-    "src/SymmetryFoundation/BandRepresentationContracts.jl",
-    "src/SymmetryFoundation/SpinSymmetryActions.jl",
-    "src/SymmetryFoundation/NativeWavefunctionModels.jl",
-    "src/SymmetryFoundation/VASPWavefunctions.jl",
-    "src/SymmetryFoundation/CanonicalBandRepresentationBuilder.jl",
-    "src/SymmetryFoundation/RealSpaceSymmetryProjectors.jl",
-    "src/SymmetryFoundation/SymmetryFoundationExtensionLoading.jl",
-    "src/SymmetryFoundation/SymmetryFoundationExpertInterfaces.jl",
-    "src/SymmetryFoundation/SymmetryFoundationIntegrationContracts.jl",
-    "src/WannierProjection/WannierProjection.jl",
-    "src/WannierProjection/ProjectionModels.jl",
-    "src/WannierProjection/WannierInputParsingHelpers.jl",
-    "src/WannierProjection/WannierWinData.jl",
-    "src/WannierProjection/WannierProjectionRepresentations.jl",
-    "src/WannierProjection/WannierProjectionIntegrationContracts.jl",
+    "lib/WannierNLQGBase/src/Core/Core.jl",
+    "lib/WannierNLQGBase/src/Core/Constants.jl",
+    "lib/WannierNLQGBase/src/Core/Models.jl",
+    "lib/WannierNLQGBase/src/Core/RealSpaceOperators.jl",
+    "lib/WannierNLQGBase/src/Core/OperatorTaskRequirements.jl",
+    "lib/WannierNLQGBase/src/Core/Coordinates.jl",
+    "lib/WannierNLQGBase/src/Core/CalculationUtils.jl",
+    "lib/WannierNLQGBase/src/IO/IO.jl",
+    "lib/WannierNLQGBase/src/IO/WannierTB.jl",
+    "lib/WannierNLQGBase/src/IO/WannierTBWriter.jl",
+    "lib/WannierNLQGBase/src/IO/WannierHR.jl",
+    "lib/WannierNLQGBase/src/IO/SpinReaders.jl",
+    "lib/WannierNLQGBase/src/IO/SpinVelocityReaders.jl",
+    "lib/WannierNLQGBase/src/IO/RealSpaceOperatorBundles.jl",
+    "lib/WannierNLQGBase/src/IO/ResultWriters.jl",
+    "lib/WannierNLQGBase/src/IO/BandStructureWriters.jl",
+    "lib/WannierNLQGResponses/src/MatrixElements/MatrixElementsModule.jl",
+    "lib/WannierNLQGResponses/src/MatrixElements/Interpolated/MatrixElementPlan.jl",
+    "lib/WannierNLQGResponses/src/MatrixElements/Interpolated/MatrixElementWorkspace.jl",
+    "lib/WannierNLQGResponses/src/MatrixElements/Interpolated/MixedFourierMatrixElements.jl",
+    "lib/WannierNLQGResponses/src/MatrixElements/Interpolated/HamiltonianMatrixElements.jl",
+    "lib/WannierNLQGResponses/src/MatrixElements/Interpolated/PositionMatrixElements.jl",
+    "lib/WannierNLQGResponses/src/MatrixElements/Interpolated/SpinMatrixElements.jl",
+    "lib/WannierNLQGResponses/src/MatrixElements/Interpolated/SpinVelocityMatrixElements.jl",
+    "lib/WannierNLQGResponses/src/MatrixElements/Interpolated/WannierPairWignerSeitzTransforms.jl",
+    "lib/WannierNLQGResponses/src/MatrixElements/Interpolated/WannierDerivativeOperators.jl",
+    "lib/WannierNLQGResponses/src/MatrixElements/ModelTransforms.jl",
+    "lib/WannierNLQGResponses/src/MatrixElements/ProjectorMatrixElements.jl",
+    "lib/WannierNLQGResponses/src/MatrixElements/GeometricLoopMatrixElements.jl",
+    "lib/WannierNLQGResponses/src/MatrixElements/Interfaces.jl",
+    "lib/WannierNLQGBase/src/SymmetryFoundation/SymmetryFoundation.jl",
+    "lib/WannierNLQGBase/src/SymmetryFoundation/SymmetryDetectionContracts.jl",
+    "lib/WannierNLQGBase/src/SymmetryFoundation/SymmetryModels.jl",
+    "lib/WannierNLQGBase/src/SymmetryFoundation/HighSymmetryBandPaths.jl",
+    "lib/WannierNLQGBase/src/SymmetryFoundation/BandRepresentationModels.jl",
+    "lib/WannierNLQGBase/src/SymmetryFoundation/BandRepresentationContracts.jl",
+    "lib/WannierNLQGBase/src/SymmetryFoundation/SpinSymmetryActions.jl",
+    "lib/WannierNLQGBase/src/SymmetryFoundation/NativeWavefunctionModels.jl",
+    "lib/WannierNLQGBase/src/SymmetryFoundation/VASPWavefunctions.jl",
+    "lib/WannierNLQGBase/src/SymmetryFoundation/CanonicalBandRepresentationBuilder.jl",
+    "lib/WannierNLQGBase/src/SymmetryFoundation/RealSpaceSymmetryProjectors.jl",
+    "lib/WannierNLQGBase/src/SymmetryFoundation/SymmetryFoundationExtensionLoading.jl",
+    "lib/WannierNLQGBase/src/SymmetryFoundation/SymmetryFoundationExpertInterfaces.jl",
+    "lib/WannierNLQGBase/src/SymmetryFoundation/SymmetryFoundationIntegrationContracts.jl",
+    "lib/WannierNLQGBase/src/WannierProjection/WannierProjection.jl",
+    "lib/WannierNLQGBase/src/WannierProjection/ProjectionModels.jl",
+    "lib/WannierNLQGBase/src/WannierProjection/WannierInputParsingHelpers.jl",
+    "lib/WannierNLQGBase/src/WannierProjection/WannierWinData.jl",
+    "lib/WannierNLQGBase/src/WannierProjection/WannierProjectionRepresentations.jl",
+    "lib/WannierNLQGBase/src/WannierProjection/WannierProjectionIntegrationContracts.jl",
     "src/Symmetrization/Symmetrization.jl",
     "src/Symmetrization/SymmetrizationConfigs.jl",
     "src/Symmetrization/SymmetrizationExtensionLoading.jl",
@@ -239,14 +248,8 @@ required_files = [
     "src/Wannierization/WannierizationExpertInterfaces.jl",
     "ext/WannierNLQGSymmetrizationExt/WannierNLQGSymmetrizationExt.jl",
     "ext/WannierNLQGSymmetrizationExt/MagneticMomentReaders.jl",
-    "ext/WannierNLQGOperatorBundleExt/WannierNLQGOperatorBundleExt.jl",
-    "ext/WannierNLQGOperatorBundleExt/CurrentModelFormat.jl",
+    "lib/WannierNLQGBase/ext/WannierNLQGBaseOperatorBundleExt/CurrentModelFormat.jl",
     "ext/WannierNLQGSymmetrizationExt/WannierMeshScreening.jl",
-    "ext/WannierNLQGSymmetrizationExt/components/ValidationComponent.jl",
-    "ext/WannierNLQGSymmetrizationExt/components/SewingComponent.jl",
-    "ext/WannierNLQGSymmetrizationExt/components/ProjectionComponent.jl",
-    "ext/WannierNLQGSymmetrizationExt/components/PersistenceComponent.jl",
-    "ext/WannierNLQGSymmetrizationExt/components/WorkflowComponent.jl",
     "ext/WannierNLQGSymmetrizationExt/components/validation/OperatorWorkflowValidation.jl",
     "ext/WannierNLQGSymmetrizationExt/components/projection/OperatorProjection.jl",
     "ext/WannierNLQGSymmetrizationExt/components/persistence/OperatorPersistence.jl",
@@ -278,92 +281,72 @@ required_files = [
     "ext/WannierNLQGWannierizationExt/AntiunitaryCompatibility.jl",
     "ext/WannierNLQGWannierizationExt/WannierGaugeDiagnostics.jl",
     "ext/WannierNLQGWannierizationExt/NativeSourceDispatch.jl",
-    "ext/WannierNLQGWannierizationExt/SMVFletcherReevesAudit.jl",
-    "ext/WannierNLQGWannierizationExt/solver/LinearAlgebra.jl",
-    "ext/WannierNLQGWannierizationExt/solver/SymmetryFrames.jl",
-    "ext/WannierNLQGWannierizationExt/solver/Initialization.jl",
-    "ext/WannierNLQGWannierizationExt/solver/Localization.jl",
-    "ext/WannierNLQGWannierizationExt/solver/Optimizer.jl",
-    "ext/WannierNLQGWannierizationExt/solver/RestartContract.jl",
-    "ext/WannierNLQGWannierizationExt/solver/RestartWorkflow.jl",
-    "ext/WannierNLQGWannierizationExt/solver/SolverPreparation.jl",
-    "ext/WannierNLQGWannierizationExt/solver/SolverInitialization.jl",
-    "ext/WannierNLQGWannierizationExt/solver/SolverProposal.jl",
-    "ext/WannierNLQGWannierizationExt/solver/SolverAcceptance.jl",
-    "ext/WannierNLQGWannierizationExt/solver/SolverTermination.jl",
-    "ext/WannierNLQGWannierizationExt/solver/SolverIteration.jl",
     "ext/WannierNLQGWannierizationExt/WannierizationConfigValidation.jl",
-    "ext/WannierNLQGWannierizationExt/hdf5/FixedSubspace.jl",
-    "ext/WannierNLQGWannierizationExt/hdf5/CheckpointDigests.jl",
+    "ext/WannierNLQGWannierizationExt/hdf5/TerminalSnapshotHelpers.jl",
     "ext/WannierNLQGWannierizationExt/hdf5/Writer.jl",
-    "ext/WannierNLQGWannierizationExt/hdf5/LegacyMigration.jl",
     "ext/WannierNLQGWannierizationExt/hdf5/Reader.jl",
-    "ext/WannierNLQGWannierizationExt/star_gauge/FrameContract.jl",
-    "ext/WannierNLQGWannierizationExt/star_gauge/StarTransport.jl",
-    "ext/WannierNLQGWannierizationExt/star_gauge/PartitionReynolds.jl",
-    "ext/WannierNLQGWannierizationExt/star_gauge/Persistence.jl",
-    "ext/WannierNLQGWannierizationExt/star_gauge/ConstructionWorkflow.jl",
     "ext/WannierNLQGWannierizationExt/TightBindingConstruction.jl",
     "ext/WannierNLQGWannierizationExt/WannierizationWorkflow.jl",
     "test/contracts/wannierization_components.toml",
     "scripts/ArchitectureContracts.jl",
-    "src/Responses/Responses.jl",
-    "src/Responses/Shared/ResponseFrequencyContraction.jl",
-    "src/Responses/Shared/ResponseBandGroups.jl",
-    "src/Responses/Shared/ResponseWorkspaces.jl",
-    "src/Responses/Shared/ResponseKernelHelpers.jl",
-    "src/Responses/Shared/LoopCurrentSharedKernels.jl",
-    "src/Responses/Shared/WilsonLoopResponseKernels.jl",
-    "src/Responses/ShiftCurrent/ConventionalShiftCurrent.jl",
-    "src/Responses/ShiftCurrent/ProjectorShiftCurrent.jl",
-    "src/Responses/ShiftCurrent/GeometricLoopShiftCurrent.jl",
-    "src/Responses/ShiftCurrent/WilsonLoopShiftCurrent.jl",
-    "src/Responses/PhotonDragShiftCurrent/GeometricLoopPhotonDragShiftCurrent.jl",
-    "src/Responses/ShiftSpinCurrent/ConventionalShiftSpinCurrent.jl",
-    "src/Responses/InjectionCurrent/ConventionalInjectionCurrent.jl",
-    "src/Responses/InjectionSpinCurrent/ConventionalInjectionSpinCurrent.jl",
-    "src/Responses/PhotonDragInjectionCurrent/ConventionalPhotonDragInjectionCurrent.jl",
-    "src/Responses/QuantumGeometry/ConventionalQuantumGeometry.jl",
-    "src/Responses/QuantumGeometry/QuantumGeometryDerivatives.jl",
-    "src/Responses/QuantumGeometry/ProjectorQuantumGeometry.jl",
-    "src/Responses/QuantumGeometry/GeometricLoopQuantumGeometry.jl",
-    "src/Responses/QuantumGeometry/WilsonLoopQuantumGeometry.jl",
-    "src/Responses/QuantumGeometry/GeometricLoopShiftVector.jl",
-    "src/Responses/QuantumGeometry/WilsonLoopShiftVector.jl",
-    "src/Runtime/Runtime.jl",
-    "src/Runtime/Config.jl",
-    "src/Runtime/Planning/TaskRegistry.jl",
-    "src/Runtime/Planning/BundlePlans.jl",
-    "src/Runtime/Validation.jl",
-    "src/Runtime/MPI.jl",
-    "src/Runtime/Progress.jl",
-    "src/Runtime/Paths.jl",
-    "src/Runtime/Setup/ExecutionState.jl",
-    "src/Runtime/OperatorBundleSetup.jl",
-    "src/Runtime/Setup/BundleAssembly.jl",
-    "src/Runtime/Setup/FourierExecutionPlan.jl",
-    "src/Runtime/Execution/TransitionScreening.jl",
-    "src/Runtime/Execution/IntegralFamilies.jl",
-    "src/Runtime/Execution/ConventionalCurrentIntegralExecution.jl",
-    "src/Runtime/Execution/ProjectorShiftCurrentExecution.jl",
-    "src/Runtime/Execution/GeometricShiftCurrentExecution.jl",
-    "src/Runtime/Execution/WilsonShiftCurrentExecution.jl",
-    "src/Runtime/Execution/PhotonDragInjectionExecution.jl",
-    "src/Runtime/Execution/ConventionalCurrentKSliceExecution.jl",
-    "src/Runtime/Execution/ConventionalGeometryKSliceExecution.jl",
-    "src/Runtime/Execution/ProjectorQuantumConnectionKSliceExecution.jl",
-    "src/Runtime/Execution/GeometricQuantumConnectionKSliceExecution.jl",
-    "src/Runtime/Execution/WilsonQuantumConnectionKSliceExecution.jl",
-    "src/Runtime/Setup/ConventionalCurrentWorkerWorkspaces.jl",
-    "src/Runtime/Execution/KSliceFamilies.jl",
-    "src/Runtime/Execution/IntegralDriver.jl",
-    "src/Runtime/Execution/KSliceDriver.jl",
-    "src/Runtime/Execution/KPathDriver.jl",
-    "src/Runtime/Execution/BandStructureKernel.jl",
-    "src/Runtime/Execution/BundleDispatch.jl",
-    "src/Runtime/BandStructure.jl",
-    "src/Runtime/Reduction/DeterministicReduction.jl",
-    "src/Runtime/Output/ResponseOutput.jl",
+    "lib/WannierNLQGResponses/src/Responses/Responses.jl",
+    "lib/WannierNLQGResponses/src/Responses/Shared/ResponseFrequencyContraction.jl",
+    "lib/WannierNLQGResponses/src/Responses/Shared/ResponseBandGroups.jl",
+    "lib/WannierNLQGResponses/src/Responses/Shared/ResponseWorkspaces.jl",
+    "lib/WannierNLQGResponses/src/Responses/Shared/ResponseKernelHelpers.jl",
+    "lib/WannierNLQGResponses/src/Responses/Shared/LoopCurrentSharedKernels.jl",
+    "lib/WannierNLQGResponses/src/Responses/Shared/WilsonLoopResponseKernels.jl",
+    "lib/WannierNLQGResponses/src/Responses/ShiftCurrent/ConventionalShiftCurrent.jl",
+    "lib/WannierNLQGResponses/src/Responses/ShiftCurrent/ProjectorShiftCurrent.jl",
+    "lib/WannierNLQGResponses/src/Responses/ShiftCurrent/GeometricLoopShiftCurrent.jl",
+    "lib/WannierNLQGResponses/src/Responses/ShiftCurrent/WilsonLoopShiftCurrent.jl",
+    "lib/WannierNLQGResponses/src/Responses/PhotonDragShiftCurrent/GeometricLoopPhotonDragShiftCurrent.jl",
+    "lib/WannierNLQGResponses/src/Responses/ShiftSpinCurrent/ConventionalShiftSpinCurrent.jl",
+    "lib/WannierNLQGResponses/src/Responses/InjectionCurrent/ConventionalInjectionCurrent.jl",
+    "lib/WannierNLQGResponses/src/Responses/InjectionSpinCurrent/ConventionalInjectionSpinCurrent.jl",
+    "lib/WannierNLQGResponses/src/Responses/PhotonDragInjectionCurrent/ConventionalPhotonDragInjectionCurrent.jl",
+    "lib/WannierNLQGResponses/src/Responses/QuantumGeometry/ConventionalQuantumGeometry.jl",
+    "lib/WannierNLQGResponses/src/Responses/QuantumGeometry/QuantumGeometryDerivatives.jl",
+    "lib/WannierNLQGResponses/src/Responses/QuantumGeometry/ProjectorQuantumGeometry.jl",
+    "lib/WannierNLQGResponses/src/Responses/QuantumGeometry/GeometricLoopQuantumGeometry.jl",
+    "lib/WannierNLQGResponses/src/Responses/QuantumGeometry/WilsonLoopQuantumGeometry.jl",
+    "lib/WannierNLQGResponses/src/Responses/QuantumGeometry/GeometricLoopShiftVector.jl",
+    "lib/WannierNLQGResponses/src/Responses/QuantumGeometry/WilsonLoopShiftVector.jl",
+    "lib/WannierNLQGResponses/src/Runtime/Runtime.jl",
+    "src/Runtime/WorkflowRuntime.jl",
+    "lib/WannierNLQGResponses/src/Runtime/Config.jl",
+    "lib/WannierNLQGResponses/src/Runtime/Planning/TaskRegistry.jl",
+    "lib/WannierNLQGResponses/src/Runtime/Planning/BundlePlans.jl",
+    "lib/WannierNLQGResponses/src/Runtime/Validation.jl",
+    "lib/WannierNLQGResponses/src/Runtime/MPI.jl",
+    "lib/WannierNLQGResponses/src/Runtime/Progress.jl",
+    "lib/WannierNLQGResponses/src/Runtime/Paths.jl",
+    "lib/WannierNLQGResponses/src/Runtime/Setup/ExecutionState.jl",
+    "lib/WannierNLQGResponses/src/Runtime/OperatorBundleSetup.jl",
+    "lib/WannierNLQGResponses/src/Runtime/Setup/BundleAssembly.jl",
+    "lib/WannierNLQGResponses/src/Runtime/Setup/FourierExecutionPlan.jl",
+    "lib/WannierNLQGResponses/src/Runtime/Execution/TransitionScreening.jl",
+    "lib/WannierNLQGResponses/src/Runtime/Execution/IntegralFamilies.jl",
+    "lib/WannierNLQGResponses/src/Runtime/Execution/ConventionalCurrentIntegralExecution.jl",
+    "lib/WannierNLQGResponses/src/Runtime/Execution/ProjectorShiftCurrentExecution.jl",
+    "lib/WannierNLQGResponses/src/Runtime/Execution/GeometricShiftCurrentExecution.jl",
+    "lib/WannierNLQGResponses/src/Runtime/Execution/WilsonShiftCurrentExecution.jl",
+    "lib/WannierNLQGResponses/src/Runtime/Execution/PhotonDragInjectionExecution.jl",
+    "lib/WannierNLQGResponses/src/Runtime/Execution/ConventionalCurrentKSliceExecution.jl",
+    "lib/WannierNLQGResponses/src/Runtime/Execution/ConventionalGeometryKSliceExecution.jl",
+    "lib/WannierNLQGResponses/src/Runtime/Execution/ProjectorQuantumConnectionKSliceExecution.jl",
+    "lib/WannierNLQGResponses/src/Runtime/Execution/GeometricQuantumConnectionKSliceExecution.jl",
+    "lib/WannierNLQGResponses/src/Runtime/Execution/WilsonQuantumConnectionKSliceExecution.jl",
+    "lib/WannierNLQGResponses/src/Runtime/Setup/ConventionalCurrentWorkerWorkspaces.jl",
+    "lib/WannierNLQGResponses/src/Runtime/Execution/KSliceFamilies.jl",
+    "lib/WannierNLQGResponses/src/Runtime/Execution/IntegralDriver.jl",
+    "lib/WannierNLQGResponses/src/Runtime/Execution/KSliceDriver.jl",
+    "lib/WannierNLQGResponses/src/Runtime/Execution/KPathDriver.jl",
+    "lib/WannierNLQGResponses/src/Runtime/Execution/BandStructureKernel.jl",
+    "lib/WannierNLQGResponses/src/Runtime/Execution/BundleDispatch.jl",
+    "lib/WannierNLQGResponses/src/Runtime/BandStructure.jl",
+    "lib/WannierNLQGResponses/src/Runtime/Reduction/DeterministicReduction.jl",
+    "lib/WannierNLQGResponses/src/Runtime/Output/ResponseOutput.jl",
 ]
 for relative_path in required_files
     isfile(joinpath(ROOT, relative_path)) || fail("$(relative_path) is missing")
@@ -376,13 +359,13 @@ for removed_path in (
     "ext/WannierNLQGSymmetrizationExt/components/projection/GaugeAwareProjection.jl",
     "ext/WannierNLQGSymmetrizationExt/components/persistence/GaugeAwarePersistence.jl",
     "ext/WannierNLQGSymmetrizationExt/components/workflow/GaugeAwareWorkflow.jl",
-    "src/Core/SymmetryModels.jl",
-    "src/IO/WannierInput.jl",
-    "src/IO/MagneticMomentReaders.jl",
-    "src/IO/SymmetrizedWannierTB.jl",
-    "src/IO/RealSpaceOperatorDependencyLoading.jl",
-    "src/IO/Cache.jl",
-    "src/MatrixElements/OrbitalOperatorConstruction.jl",
+    "lib/WannierNLQGBase/src/Core/SymmetryModels.jl",
+    "lib/WannierNLQGBase/src/IO/WannierInput.jl",
+    "lib/WannierNLQGBase/src/IO/MagneticMomentReaders.jl",
+    "lib/WannierNLQGBase/src/IO/SymmetrizedWannierTB.jl",
+    "lib/WannierNLQGBase/src/IO/RealSpaceOperatorDependencyLoading.jl",
+    "lib/WannierNLQGBase/src/IO/Cache.jl",
+    "lib/WannierNLQGResponses/src/MatrixElements/OrbitalOperatorConstruction.jl",
     "src/Symmetrization/SymmetryOperationDetection.jl",
     "src/Symmetrization/WannierProjectionRepresentations.jl",
     "src/Symmetrization/RealSpaceSymmetryProjectors.jl",
@@ -404,23 +387,28 @@ for removed_path in (
     "ext/WannierNLQGWannierizationExt/SymmetryAdaptedSolver.jl",
     "ext/WannierNLQGWannierizationExt/StarCovariantPAWWavefunctionGauge.jl",
     "ext/WannierNLQGWannierizationExt/WannierizationHDF5.jl",
-    "src/MatrixElements/Interpolated/SpinRealSpace.jl",
-    "src/MatrixElements/Interpolated/SpinVelocityRealSpace.jl",
+    "lib/WannierNLQGResponses/src/MatrixElements/Interpolated/SpinRealSpace.jl",
+    "lib/WannierNLQGResponses/src/MatrixElements/Interpolated/SpinVelocityRealSpace.jl",
     "src/Runtime/SpinVelocitySetup.jl",
     "src/Runtime/Bundle",
-    "src/Responses/ShiftCurrent.jl",
-    "src/Responses/QuantumGeometry.jl",
-    "src/Responses/InjectionCurrent.jl",
-    "src/Responses/ShiftSpinCurrent.jl",
-    "src/MatrixElements/Projector.jl",
-    "src/MatrixElements/GeometricLoop.jl",
+    "lib/WannierNLQGResponses/src/Responses/ShiftCurrent.jl",
+    "lib/WannierNLQGResponses/src/Responses/QuantumGeometry.jl",
+    "lib/WannierNLQGResponses/src/Responses/InjectionCurrent.jl",
+    "lib/WannierNLQGResponses/src/Responses/ShiftSpinCurrent.jl",
+    "lib/WannierNLQGResponses/src/MatrixElements/Projector.jl",
+    "lib/WannierNLQGResponses/src/MatrixElements/GeometricLoop.jl",
 )
     !ispath(joinpath(ROOT, removed_path)) || fail("$(removed_path) must remain removed")
 end
 
 retired_phase_keyword = "include_wannier" * "_center_phase"
 retired_phase_environment = "WANNIERNLQG_DIAGNOSTIC" * "_SPIN_WCC_PHASE"
-for path in vcat(source_files(SRC), source_files(EXT), active_code_files(joinpath(ROOT, "scripts")))
+for path in vcat(
+    source_files(SRC),
+    source_files(RESPONSE_SRC),
+    source_files(EXT),
+    active_code_files(joinpath(ROOT, "scripts")),
+)
     if path == abspath(@__FILE__)
         continue
     end
@@ -428,13 +416,13 @@ for path in vcat(source_files(SRC), source_files(EXT), active_code_files(joinpat
     assert_absent(path, retired_phase_environment)
 end
 
-for path in source_files(SRC)
+for path in vcat(source_files(SRC), source_files(RESPONSE_SRC))
     source = read(path, String)
     occursin("_projector_restore_common_source_basis!", source) &&
         fail("$(relpath(path, ROOT)) restores a common-source projector basis")
     occursin("overlap_phase_factors", source) &&
         fail("$(relpath(path, ROOT)) retains loop-level overlap phase scratch")
-    if path != joinpath(SRC, "Runtime", "Config.jl")
+    if path != joinpath(RESPONSE_SRC, "Runtime", "Config.jl")
         occursin("basis_correction_enabled", source) &&
             fail("$(relpath(path, ROOT)) retains the retired public basis switch")
     end
@@ -444,7 +432,7 @@ for relative_path in (
     joinpath("Responses", "Shared", "ResponseKernelHelpers.jl"),
     joinpath("Responses", "QuantumGeometry", "ProjectorQuantumGeometry.jl"),
 )
-    assert_absent(joinpath(SRC, relative_path), "wannier_centers_fractional")
+    assert_absent(joinpath(RESPONSE_SRC, relative_path), "wannier_centers_fractional")
 end
 
 for relative_path in (
@@ -453,21 +441,21 @@ for relative_path in (
     joinpath("Responses", "Shared", "LoopCurrentSharedKernels.jl"),
     joinpath("Responses", "QuantumGeometry", "GeometricLoopShiftVector.jl"),
 )
-    source = read(joinpath(SRC, relative_path), String)
+    source = read(joinpath(RESPONSE_SRC, relative_path), String)
     occursin("wannier_centers_fractional", source) ||
         fail("$(relative_path) must consume ordered Wannier centers for covariant transport")
 end
 
 # The retired QHC entry only rejects; live GL routes above still require transport.
 retired_gl_qhc=read(
-    joinpath(SRC, "Responses", "QuantumGeometry", "GeometricLoopQuantumGeometry.jl"),
+    joinpath(RESPONSE_SRC, "Responses", "QuantumGeometry", "GeometricLoopQuantumGeometry.jl"),
     String,
 )
 occursin("GEOMETRIC_LOOP_QHC_UNSUPPORTED", retired_gl_qhc) ||
     fail("retired Geometric Loop QHC must retain its explicit unsupported error")
 
 geometric_transport_source =
-    read(joinpath(SRC, "Responses", "Shared", "GeometricLoopCovariantKernels.jl"), String)
+    read(joinpath(RESPONSE_SRC, "Responses", "Shared", "GeometricLoopCovariantKernels.jl"), String)
 occursin("compute_geometric_loop_covariant_insertion_derivative!", geometric_transport_source) ||
     fail("Geometric transport must complete the transported derivative in one shared kernel")
 occursin("WannierCenterConventionFrameConnector", geometric_transport_source) ||
@@ -476,7 +464,7 @@ occursin("svd", lowercase(geometric_transport_source)) &&
     fail("Geometric transport must not add polar/SVD link normalization")
 
 wilson_transport_source =
-    read(joinpath(SRC, "Responses", "Shared", "WilsonLoopResponseKernels.jl"), String)
+    read(joinpath(RESPONSE_SRC, "Responses", "Shared", "WilsonLoopResponseKernels.jl"), String)
 occursin("wannier_centers_fractional", wilson_transport_source) ||
     fail("Wilson transport must consume ordered Wannier centers for its frame connector")
 occursin("WannierCenterWilsonFrameConnector", wilson_transport_source) ||
@@ -484,7 +472,7 @@ occursin("WannierCenterWilsonFrameConnector", wilson_transport_source) ||
 occursin("compute_loop_overlap!", wilson_transport_source) &&
     fail("Wilson transport must not fall back to the Geometric bare-overlap primitive")
 
-bundle_composition = read(joinpath(SRC, "Runtime", "BundleKLoop.jl"), String)
+bundle_composition = read(joinpath(RESPONSE_SRC, "Runtime", "BundleKLoop.jl"), String)
 # The explicit include-only sequence preserves the composition boundary while admitting
 # the approved BerryMultipole driver; comments and blank lines carry no runtime work.
 const BUNDLE_COMPOSITION_LAYERS = (
@@ -506,6 +494,7 @@ const BUNDLE_COMPOSITION_LAYERS = (
     "Execution/SecondHarmonicDriver.jl",
     "Execution/ThirdOrderDriver.jl",
     "Execution/BerryMultipoleDriver.jl",
+    "Execution/SpinHallDriver.jl",
     "Output/SpectralResponseOutput.jl",
     "Execution/MixedBlockAccess.jl",
     "Execution/SpectralResponseDriver.jl",
@@ -565,7 +554,7 @@ for layer in (
         fail("Runtime bundle composition is missing $(layer)")
 end
 
-responses_root = joinpath(SRC, "Responses")
+responses_root = joinpath(RESPONSE_SRC, "Responses")
 response_composition = read(joinpath(responses_root, "Responses.jl"), String)
 for pattern in (r"\bfunction\b", r"\bstruct\b", r"\bmutable\s+struct\b", r"@enum")
     occursin(pattern, response_composition) &&
@@ -574,9 +563,9 @@ end
 # Recursively verify composition so physical submodules may own their kernels.
 assert_complete_composition(responses_root, joinpath(responses_root, "Responses.jl"))
 
-symmetry_foundation_root = joinpath(SRC, "SymmetryFoundation")
+symmetry_foundation_root = joinpath(BASE_SRC, "SymmetryFoundation")
 symmetry_foundation_composition = joinpath(symmetry_foundation_root, "SymmetryFoundation.jl")
-wannier_projection_root = joinpath(SRC, "WannierProjection")
+wannier_projection_root = joinpath(BASE_SRC, "WannierProjection")
 wannier_projection_composition = joinpath(wannier_projection_root, "WannierProjection.jl")
 symmetrization_root = joinpath(SRC, "Symmetrization")
 symmetrization_composition = read(joinpath(symmetrization_root, "Symmetrization.jl"), String)
@@ -965,8 +954,10 @@ photon_drag_shift_entry = read(
         photon_drag_shift_entry,
     )
 ) || fail("photon-drag shift-current entry must retain its explicit physical-effect name")
-geometric_shift_execution =
-    read(joinpath(SRC, "Runtime", "Execution", "GeometricShiftCurrentExecution.jl"), String)
+geometric_shift_execution = read(
+    joinpath(RESPONSE_SRC, "Runtime", "Execution", "GeometricShiftCurrentExecution.jl"),
+    String,
+)
 occursin(
     "Responses.compute_geometric_loop_photon_drag_shift_current_kernel!",
     geometric_shift_execution,
@@ -987,6 +978,7 @@ allowed_response_directories = Set([
     "PhotonDragInjectionCurrent",
     "ShiftSpinCurrent",
     "InjectionSpinCurrent",
+    "SpinHall",
     "QuantumGeometry",
 ])
 actual_response_directories =
@@ -1003,7 +995,7 @@ for name in readdir(responses_root)
 end
 
 source_basenames = Dict{String, Vector{String}}()
-for path in vcat(source_files(SRC), source_files(EXT))
+for path in vcat(source_files(SRC), source_files(EXT), source_files(LIB))
     push!(get!(source_basenames, basename(path), String[]), relpath(path, ROOT))
 end
 for (name, paths) in source_basenames
@@ -1019,7 +1011,7 @@ ambiguous_source_names = Set([
     "Plan.jl",
     "Workspace.jl",
 ])
-for path in vcat(source_files(SRC), source_files(EXT))
+for path in vcat(source_files(SRC), source_files(EXT), source_files(LIB))
     basename(path) in ambiguous_source_names &&
         fail("ambiguous source filename remains: $(relpath(path, ROOT))")
 end
@@ -1031,15 +1023,75 @@ include_order = [
     "SymmetryFoundation",
     "WannierProjection",
     "MatrixElements",
+    "Responses",
     "Symmetrization",
     "Wannierization",
-    "Responses",
     "Runtime",
 ]
-positions = [findfirst("\"$(name)\"", facade) for name in include_order]
+positions = [
+    findfirst(
+        name in ("Core", "IO", "SymmetryFoundation", "WannierProjection") ?
+        "const $(name) = WannierNLQGBase.$(name)" :
+        name in ("MatrixElements", "Responses") ?
+        "const $(name) = WannierNLQGResponses.$(name)" : "\"$(name)\"",
+        facade,
+    ) for name in include_order
+]
 any(isnothing, positions) && fail("facade does not include every architectural submodule")
 issorted(first.(positions)) ||
     fail("facade submodule include order does not follow the dependency DAG")
+# Enforce the acyclic package diamond at the declared dependency and facade boundaries.
+base_deps = Set(keys(TOML.parsefile(joinpath(LIB, "WannierNLQGBase", "Project.toml"))["deps"]))
+base_deps == Set(("Dates", "LinearAlgebra", "Mmap", "Printf", "SHA", "Serialization", "TOML")) ||
+    fail("WannierNLQGBase must depend only on its declared standard libraries")
+wannier_deps =
+    Set(keys(TOML.parsefile(joinpath(LIB, "WannierNLQGWannier", "Project.toml"))["deps"]))
+wannier_deps == Set(("WannierNLQGBase", "LinearAlgebra", "HDF5", "JSON3", "PrecompileTools")) ||
+    fail("WannierNLQGWannier has a dependency outside its independent left branch")
+response_deps =
+    Set(keys(TOML.parsefile(joinpath(LIB, "WannierNLQGResponses", "Project.toml"))["deps"]))
+response_deps == Set((
+    "Dates",
+    "DelimitedFiles",
+    "FFTW",
+    "ForwardDiff",
+    "HCubature",
+    "LinearAlgebra",
+    "MPI",
+    "MPIPreferences",
+    "Mmap",
+    "PrecompileTools",
+    "Printf",
+    "SHA",
+    "Serialization",
+    "TOML",
+    "WannierNLQGBase",
+)) || fail("WannierNLQGResponses has a dependency outside its independent right branch")
+for name in ("WannierNLQGWannier", "HDF5", "JSON3", "EzXML", "Spglib", "Brillouin")
+    occursin(Regex("(?m)^\\s*(?:using|import)\\s+" * name * "\\b"), facade) &&
+        fail("WannierNLQG must not eagerly import " * name)
+end
+for package in ("WannierNLQGWannier",)
+    assert_complete_composition(
+        joinpath(LIB, package, "src"),
+        joinpath(LIB, package, "src", package * ".jl"),
+    )
+end
+assert_complete_composition(
+    joinpath(RESPONSE_SRC, "Runtime"),
+    joinpath(RESPONSE_SRC, "Runtime", "Runtime.jl"),
+)
+assert_complete_composition(
+    joinpath(SRC, "Runtime"),
+    joinpath(SRC, "Runtime", "WorkflowRuntime.jl"),
+)
+occursin(r"(?m)^\s*(?:using|import)\s+WannierNLQGWannier\b", facade) &&
+    fail("WannierNLQG must not eagerly import the standalone Wannier engine")
+assert_complete_composition(
+    joinpath(LIB, "WannierNLQGWannier", "src"),
+    joinpath(LIB, "WannierNLQGWannier", "src", "WannierNLQGWannier.jl"),
+)
+
 Set(exported_symbols(facade)) == Set([
     :SeparateRelaxation,
     :LinearTransportParameters,
@@ -1047,18 +1099,22 @@ Set(exported_symbols(facade)) == Set([
     :OrbitalMagnetizationParameters,
     :IntrinsicHallParameters,
     :BerryMultipoleParameters,
+    :SpinHallParameters,
+    :ACSpinHallParameters,
     :Numerics,
     :Numerics,
     :TaskConfig,
     :TaskSpec,
     :RunResult,
     :ResponseQualificationResult,
-    # The text frontend exposes these seven already supported public entrypoints.
+    # The text frontend exposes these nine already supported public entrypoints.
     :TaskInputResolution,
     :read_task_input,
     :resolve_task_input,
     :explain_task_input,
     :write_task_input_template,
+    :init_template,
+    :list_tasks,
     :write_task_input_resolution,
     :run_task_input,
     :run,
@@ -1097,6 +1153,7 @@ Set(exported_symbols(facade)) == Set([
     :KSliceSelection,
     :read_linear_transport_result,
     :read_orbital_magnetization_result,
+    :read_spin_hall_result,
 ]) || fail("facade export set differs from the grouped response API contract")
 Set(exported_symbols(wannierization_composition)) ==
 Set((:WannierizationConfig, :WannierizationResult, :construct_wannier_functions)) ||
@@ -1133,18 +1190,61 @@ for extension_name in sort!(collect(keys(expected_extensions)))
     isempty(dependency_errors) || fail(join(dependency_errors, ", "))
 end
 
+for (precompile_ext_name, expected_triggers, expected_deps) in (
+    (
+        "WannierNLQGOperatorBundlePrecompileExt",
+        ["WannierNLQGBase", "MPI", "HDF5", "JSON3"],
+        Set(["WannierNLQGBase", "MPI", "HDF5", "JSON3", "WannierNLQG", "PrecompileTools"]),
+    ),
+    (
+        "WannierNLQGOperatorBundleWsvecPrecompileExt",
+        ["WannierNLQGBase", "WannierNLQGResponses", "MPI", "HDF5", "JSON3"],
+        Set([
+            "WannierNLQGBase",
+            "WannierNLQGResponses",
+            "MPI",
+            "HDF5",
+            "JSON3",
+            "WannierNLQG",
+            "PrecompileTools",
+        ]),
+    ),
+)
+    get(extensions, precompile_ext_name, nothing) == expected_triggers || fail(
+        "Project.toml trigger set for $(precompile_ext_name) differs from $(expected_triggers)",
+    )
+    ext_files = source_files(joinpath(EXT, precompile_ext_name))
+    isempty(ext_files) && fail("missing source files for $(precompile_ext_name)")
+    actual_deps = Set{String}()
+    for path in ext_files
+        source = read(path, String)
+        occursin(r"(?m)^\s*export\b", source) &&
+            fail("$(precompile_ext_name) is a pure precompile extension and must not export APIs")
+        for matched in eachmatch(r"(?m)^\s*(?:using|import)\s+([A-Za-z][A-Za-z0-9_.]*)", source)
+            push!(actual_deps, matched.captures[1])
+        end
+    end
+    dep_errors = exact_allowlist_violations(
+        "$(precompile_ext_name) source dependencies",
+        actual_deps,
+        expected_deps,
+    )
+    isempty(dep_errors) || fail(join(dep_errors, ", "))
+end
+
 module_sources = Dict(
-    :Core => read(joinpath(SRC, "Core", "Core.jl"), String),
+    :Core => read(joinpath(BASE_SRC, "Core", "Core.jl"), String),
     :SymmetryFoundation =>
-        read(joinpath(SRC, "SymmetryFoundation", "SymmetryFoundation.jl"), String),
+        read(joinpath(BASE_SRC, "SymmetryFoundation", "SymmetryFoundation.jl"), String),
     :WannierProjection =>
-        read(joinpath(SRC, "WannierProjection", "WannierProjection.jl"), String),
-    :IO => read(joinpath(SRC, "IO", "IO.jl"), String),
-    :MatrixElements => read(joinpath(SRC, "MatrixElements", "MatrixElementsModule.jl"), String),
+        read(joinpath(BASE_SRC, "WannierProjection", "WannierProjection.jl"), String),
+    :IO => read(joinpath(BASE_SRC, "IO", "IO.jl"), String),
+    :MatrixElements =>
+        read(joinpath(RESPONSE_SRC, "MatrixElements", "MatrixElementsModule.jl"), String),
     :Symmetrization => read(joinpath(SRC, "Symmetrization", "Symmetrization.jl"), String),
     :Wannierization => read(joinpath(SRC, "Wannierization", "Wannierization.jl"), String),
-    :Responses => read(joinpath(SRC, "Responses", "Responses.jl"), String),
-    :Runtime => read(joinpath(SRC, "Runtime", "Runtime.jl"), String),
+    :Responses => read(joinpath(RESPONSE_SRC, "Responses", "Responses.jl"), String),
+    :Runtime => read(joinpath(RESPONSE_SRC, "Runtime", "Runtime.jl"), String),
 )
 occursin("using ..", module_sources[:Core]) && fail("Core must not depend on project submodules")
 occursin("using ..Core", module_sources[:SymmetryFoundation]) ||
@@ -1210,22 +1310,37 @@ allowed_dependencies = Dict(
     "Symmetrization" => Set(["Core", "SymmetryFoundation", "WannierProjection"]),
     "Wannierization" => Set(["Core", "IO", "SymmetryFoundation", "WannierProjection"]),
     "Responses" => Set(["Core", "MatrixElements"]),
-    "Runtime" => Set(["Core", "IO", "MatrixElements", "Responses", "SymmetryFoundation"]),
+    "Runtime" => Set([
+        "Core",
+        "IO",
+        "MatrixElements",
+        "Responses",
+        "SymmetryFoundation",
+        "WannierProjection",
+    ]),
 )
 for (layer, allowed) in allowed_dependencies
-    for path in source_files(joinpath(SRC, layer))
+    for path in (
+        layer == "Runtime" ?
+        vcat(source_files(layer_root(layer)), source_files(joinpath(SRC, "Runtime"))) :
+        source_files(layer_root(layer))
+    )
         text = read(path, String)
         for matched in eachmatch(r"\b(?:using|import)\s+\.\.([A-Za-z][A-Za-z0-9_]*)", text)
             dependency = matched.captures[1]
             nested_response_parent =
                 layer == "Responses" &&
                 dependency == "Responses" &&
-                basename(path) in
-                ("LinearTransport.jl", "LinearOpticalResponse.jl", "OrbitalMagnetization.jl")
+                basename(path) in (
+                    "LinearTransport.jl",
+                    "LinearOpticalResponse.jl",
+                    "OrbitalMagnetization.jl",
+                    "SpinHall.jl",
+                )
             # The text frontend composes existing preparation owners only at this module port.
             preparation_input_port =
                 layer == "Runtime" &&
-                basename(path) == "Runtime.jl" &&
+                basename(path) == "WorkflowRuntime.jl" &&
                 dependency in ("Wannierization", "Symmetrization", "WannierProjection")
             (dependency in allowed || nested_response_parent || preparation_input_port) ||
                 fail("$(relpath(path, ROOT)) has forbidden dependency $(dependency)")
@@ -1257,8 +1372,8 @@ for path in source_files(wannierization_extension_root)
     end
 end
 
-all_architecture_sources = vcat(source_files(SRC), source_files(EXT))
-boundary_scan_roots = ("src", "ext", "scripts", "test", "examples")
+all_architecture_sources = vcat(source_files(SRC), source_files(EXT), source_files(LIB))
+boundary_scan_roots = ("src", "ext", "lib", "scripts", "test", "examples")
 boundary_sources = Dict{String, String}()
 for relative_root in boundary_scan_roots
     root = joinpath(ROOT, relative_root)
@@ -1268,8 +1383,8 @@ for relative_root in boundary_scan_roots
     end
 end
 production_sources = Dict(
-    path => source for
-    (path, source) in boundary_sources if startswith(path, "src/") || startswith(path, "ext/")
+    path => source for (path, source) in boundary_sources if
+    startswith(path, "src/") || startswith(path, "ext/") || startswith(path, "lib/")
 )
 results_artifacts_source =
     read(joinpath(SRC, "Wannierization", "models", "ResultsArtifacts.jl"), String)
@@ -1283,6 +1398,9 @@ expected_sawf_group_fields = Dict(
         :compatibility_policy,
         :construction_policy,
         :degeneracy_tolerance_ev,
+        :dis_proj_auto,
+        :dis_proj_max,
+        :dis_proj_min,
         :eig_file,
         :empirical_covariance_budget,
         :frozen_max_ev,
@@ -1318,8 +1436,6 @@ expected_sawf_group_fields = Dict(
         :parallel,
         :paw_scdm_input_hdf5,
         :random_seed,
-        :smv_fletcher_reeves_two_stage_audit_manifest,
-        :smv_fletcher_reeves_two_stage_audit_thresholds,
         :stage_controls,
         :symmetrize_z,
         :u_mix_ratio,
@@ -1371,8 +1487,8 @@ for (group, expected_fields) in expected_sawf_group_fields
     actual_fields == expected_fields || fail("Wannierization grouped fields differ for $(group)")
     union!(sawf_leaf_fields, actual_fields)
 end
-length(sawf_leaf_fields) == 77 ||
-    fail("Wannierization grouped configuration must contain 77 distinct leaf fields")
+length(sawf_leaf_fields) == 78 ||
+    fail("Wannierization grouped configuration must contain 78 distinct leaf fields")
 # Independent diagnostics share already validated source/schema inputs; collect
 # all categories before failing. Missing files/schema errors above remain fatal.
 expected_negative_sawf_flat_reads = Set{String}()
@@ -1385,21 +1501,21 @@ architecture_boundary_errors = independent_architecture_boundary_violations(
 isempty(architecture_boundary_errors) || fail(join(architecture_boundary_errors, "\n"))
 
 shared_type_owners = Dict(
-    "CrystalStructure" => joinpath(SRC, "SymmetryFoundation"),
-    "SymmetryOperation" => joinpath(SRC, "SymmetryFoundation"),
-    "MagneticSymmetryInventory" => joinpath(SRC, "SymmetryFoundation"),
-    "WannierSymmetryPlan" => joinpath(SRC, "SymmetryFoundation"),
-    "BandRepresentation" => joinpath(SRC, "SymmetryFoundation"),
-    "BandRepresentationQualificationScope" => joinpath(SRC, "SymmetryFoundation"),
-    "RepresentationRawDiagnostic" => joinpath(SRC, "SymmetryFoundation"),
-    "VASPBandRepresentationConfig" => joinpath(SRC, "SymmetryFoundation"),
-    "AbstractWavefunctionSource" => joinpath(SRC, "SymmetryFoundation"),
-    "VASPWavefunctionSource" => joinpath(SRC, "SymmetryFoundation"),
-    "QuantumEspressoWavefunctionSource" => joinpath(SRC, "SymmetryFoundation"),
-    "ProjectionSpec" => joinpath(SRC, "WannierProjection"),
-    "ProjectionRadialTransformConfig" => joinpath(SRC, "WannierProjection"),
-    "WannierProjectionBlock" => joinpath(SRC, "WannierProjection"),
-    "WannierProjectionBasis" => joinpath(SRC, "WannierProjection"),
+    "CrystalStructure" => joinpath(BASE_SRC, "SymmetryFoundation"),
+    "SymmetryOperation" => joinpath(BASE_SRC, "SymmetryFoundation"),
+    "MagneticSymmetryInventory" => joinpath(BASE_SRC, "SymmetryFoundation"),
+    "WannierSymmetryPlan" => joinpath(BASE_SRC, "SymmetryFoundation"),
+    "BandRepresentation" => joinpath(BASE_SRC, "SymmetryFoundation"),
+    "BandRepresentationQualificationScope" => joinpath(BASE_SRC, "SymmetryFoundation"),
+    "RepresentationRawDiagnostic" => joinpath(BASE_SRC, "SymmetryFoundation"),
+    "VASPBandRepresentationConfig" => joinpath(BASE_SRC, "SymmetryFoundation"),
+    "AbstractWavefunctionSource" => joinpath(BASE_SRC, "SymmetryFoundation"),
+    "VASPWavefunctionSource" => joinpath(BASE_SRC, "SymmetryFoundation"),
+    "QuantumEspressoWavefunctionSource" => joinpath(BASE_SRC, "SymmetryFoundation"),
+    "ProjectionSpec" => joinpath(BASE_SRC, "WannierProjection"),
+    "ProjectionRadialTransformConfig" => joinpath(BASE_SRC, "WannierProjection"),
+    "WannierProjectionBlock" => joinpath(BASE_SRC, "WannierProjection"),
+    "WannierProjectionBasis" => joinpath(BASE_SRC, "WannierProjection"),
 )
 for (type_name, owner_root) in shared_type_owners
     declaration = Regex(
@@ -1429,7 +1545,7 @@ end
 native_vasp_reader = Regex("(?m)^function\\s+read_vasp_wavefunctions\\b")
 native_vasp_reader_owners =
     [path for path in all_architecture_sources if occursin(native_vasp_reader, read(path, String))]
-native_vasp_reader_owners == [joinpath(SRC, "SymmetryFoundation", "VASPWavefunctions.jl")] ||
+native_vasp_reader_owners == [joinpath(BASE_SRC, "SymmetryFoundation", "VASPWavefunctions.jl")] ||
     fail("native VASP wavefunction reader must have one SymmetryFoundation implementation")
 
 for path in all_architecture_sources
@@ -1447,11 +1563,11 @@ assert_absent(joinpath(SRC, "Wannierization", "WannierizationExpertInterfaces.jl
 
 extension_loader = joinpath(SRC, "Symmetrization", "SymmetrizationExtensionLoading.jl")
 foundation_extension_loader =
-    joinpath(SRC, "SymmetryFoundation", "SymmetryFoundationExtensionLoading.jl")
+    joinpath(BASE_SRC, "SymmetryFoundation", "SymmetryFoundationExtensionLoading.jl")
 wannierization_extension_loader =
     joinpath(SRC, "Wannierization", "WannierizationExtensionLoading.jl")
-operator_bundle_loader = joinpath(SRC, "IO", "RealSpaceOperatorBundles.jl")
-for path in source_files(SRC)
+operator_bundle_loader = joinpath(BASE_SRC, "IO", "RealSpaceOperatorBundles.jl")
+for path in vcat(source_files(SRC), source_files(RESPONSE_SRC))
     path in (
         extension_loader,
         foundation_extension_loader,
@@ -1464,7 +1580,11 @@ for path in source_files(SRC)
 end
 
 for layer in ("MatrixElements", "Responses")
-    for path in source_files(joinpath(SRC, layer))
+    for path in (
+        layer == "Runtime" ?
+        vcat(source_files(layer_root(layer)), source_files(joinpath(SRC, "Runtime"))) :
+        source_files(layer_root(layer))
+    )
         for pattern in (
             r"\bopen\s*\(",
             r"\bread\s*\(",
@@ -1480,7 +1600,7 @@ for layer in ("MatrixElements", "Responses")
     end
 end
 
-for path in source_files(joinpath(SRC, "Responses"))
+for path in source_files(joinpath(RESPONSE_SRC, "Responses"))
     for pattern in (
         r"\bMPI\b",
         r"\bENV\b",
@@ -1493,16 +1613,18 @@ for path in source_files(joinpath(SRC, "Responses"))
 end
 
 for driver in (
-    joinpath(SRC, "Runtime", "Execution", "IntegralDriver.jl"),
-    joinpath(SRC, "Runtime", "Execution", "KSliceDriver.jl"),
+    joinpath(RESPONSE_SRC, "Runtime", "Execution", "IntegralDriver.jl"),
+    joinpath(RESPONSE_SRC, "Runtime", "Execution", "KSliceDriver.jl"),
 )
     for pattern in (r"\bTASK_DEFINITIONS\b", r"\btask_definition\s*\(", r"\bDict\s*\(")
         assert_absent(driver, pattern)
     end
 end
 
-for module_file in
-    (joinpath(SRC, "Responses", "Responses.jl"), joinpath(SRC, "Runtime", "Runtime.jl"))
+for module_file in (
+    joinpath(RESPONSE_SRC, "Responses", "Responses.jl"),
+    joinpath(RESPONSE_SRC, "Runtime", "Runtime.jl"),
+)
     assert_absent(module_file, r"for\s+symbol\s+in\s+names\s*\(")
 end
 
@@ -1510,6 +1632,8 @@ architecture = read(joinpath(ROOT, "docs", "ARCHITECTURE.md"), String)
 architecture_inventory =
     read(joinpath(ROOT, "docs", "ARCHITECTURE_IMPLEMENTATION_INVENTORY.md"), String)
 documented_implementation_roots = (
+    joinpath(LIB, "WannierNLQGBase"),
+    joinpath(LIB, "WannierNLQGWannier"),
     symmetry_foundation_root,
     wannier_projection_root,
     symmetrization_root,
@@ -1533,7 +1657,7 @@ isempty(undocumented_paths) || fail(
     join(undocumented_paths, ", "),
 )
 for directory in ("Planning/", "Setup/", "Execution/", "Reduction/", "Output/")
-    isdir(joinpath(SRC, "Runtime", chop(directory; tail = 1))) ||
+    isdir(joinpath(RESPONSE_SRC, "Runtime", chop(directory; tail = 1))) ||
         fail("documented Runtime directory $(directory) is missing")
     occursin(directory, architecture) ||
         fail("docs/ARCHITECTURE.md does not describe Runtime/$(directory)")
@@ -1548,7 +1672,7 @@ for directory in (
     "InjectionSpinCurrent/",
     "QuantumGeometry/",
 )
-    isdir(joinpath(SRC, "Responses", chop(directory; tail = 1))) ||
+    isdir(joinpath(RESPONSE_SRC, "Responses", chop(directory; tail = 1))) ||
         fail("documented Responses directory $(directory) is missing")
     occursin(directory, architecture) ||
         fail("docs/ARCHITECTURE.md does not describe Responses/$(directory)")
@@ -1556,7 +1680,7 @@ end
 
 include(joinpath(ROOT, "scripts", "SourceDocumentationAudit.jl"))
 using .SourceDocumentationAudit
-documentation_audit = audit_source_documentation([SRC, EXT])
+documentation_audit = audit_source_documentation([SRC, EXT, LIB])
 missing_documentation = filter(record -> !record.documented, documentation_audit.declarations)
 for (category, records) in (
     ("public API declarations lack docstrings", documentation_audit.public_api_missing_docstrings),
@@ -1593,7 +1717,7 @@ isempty(missing_documentation) || fail(
         ", ",
     ),
 )
-for path in vcat(source_files(SRC), source_files(EXT))
+for path in vcat(source_files(SRC), source_files(EXT), source_files(LIB))
     for (line_number, line) in enumerate(eachline(path))
         match(r"^\s+", line) !== nothing &&
             strip(line) == "\"\"\"" &&
@@ -1601,26 +1725,27 @@ for path in vcat(source_files(SRC), source_files(EXT))
     end
 end
 
-for path in source_files(joinpath(SRC, "MatrixElements"))
+for path in source_files(joinpath(RESPONSE_SRC, "MatrixElements"))
     assert_absent(path, r"\bnum_photon_energies\b")
 end
 
 for removed_file in (
-    "src/MatrixElements/Conventional.jl",
-    "src/MatrixElements/Spin.jl",
-    "src/MatrixElements/SpinVelocity.jl",
+    "lib/WannierNLQGResponses/src/MatrixElements/Conventional.jl",
+    "lib/WannierNLQGResponses/src/MatrixElements/Spin.jl",
+    "lib/WannierNLQGResponses/src/MatrixElements/SpinVelocity.jl",
 )
     ispath(joinpath(ROOT, removed_file)) &&
         fail("removed matrix-element family file still exists: $(removed_file)")
 end
 
-for path in source_files(joinpath(SRC, "IO"))
+for path in source_files(joinpath(BASE_SRC, "IO"))
     for pattern in
         (r"\bfunction\s+compute_kpoint!", r"\bfunction\s+prepare_real_space!", r"\beigen\s*\(")
         assert_absent(path, pattern)
     end
 end
-for path in source_files(joinpath(SRC, "Runtime"))
+for path in
+    vcat(source_files(joinpath(RESPONSE_SRC, "Runtime")), source_files(joinpath(SRC, "Runtime")))
     for pattern in (
         r"\bfunction\s+compute_kpoint!",
         r"\bfunction\s+prepare_real_space!",
@@ -1631,6 +1756,7 @@ for path in source_files(joinpath(SRC, "Runtime"))
 end
 
 active_roots = [
+    LIB,
     joinpath(ROOT, "src"),
     joinpath(ROOT, "ext"),
     joinpath(ROOT, "scripts"),
@@ -1661,7 +1787,7 @@ for active_root in active_roots
     end
 end
 
-for path in vcat(source_files(SRC), source_files(EXT))
+for path in vcat(source_files(SRC), source_files(EXT), source_files(LIB))
     contains_han_text(read(path, String)) &&
         fail("$(relpath(path, ROOT)) contains non-English source text")
 end
@@ -1670,17 +1796,14 @@ end
 # runtime installation audit. Historical evidence readers keep their contracts.
 isfile(joinpath(ROOT, "docs", "ORDINARY_CALCULATION_POLICY.md")) ||
     fail("canonical ordinary calculation policy is missing")
-const HISTORICAL_CONSTRUCTION_POLICY_FILES = Set([
-    "ext/WannierNLQGWannierizationExt/star_gauge/Persistence.jl",
-    "ext/WannierNLQGWannierizationExt/solver/RestartContract.jl",
-])
-for path in vcat(source_files(SRC), source_files(EXT))
+const HISTORICAL_CONSTRUCTION_POLICY_FILES = Set{String}()
+for path in vcat(source_files(SRC), source_files(EXT), source_files(LIB))
     relative = replace(relpath(path, ROOT), '\\'=>'/')
     relative in HISTORICAL_CONSTRUCTION_POLICY_FILES && continue
     assert_absent(path, r"construction_policy\s*(?:==|!=)\s*:strict")
 end
 assert_absent(
-    joinpath(SRC, "Runtime", "Output", "SpectralResponseOutput.jl"),
+    joinpath(RESPONSE_SRC, "Runtime", "Output", "SpectralResponseOutput.jl"),
     r"(?:release_tree_sha256|source_tree_sha256)\s*\(",
 )
 
@@ -1806,7 +1929,7 @@ matrix_elements_boundary_violations = shared_boundary_reference_violations(
     production_sources,
     Dict("MatrixElements" => names(WannierNLQG.MatrixElements; all = false, imported = false)),
     Dict("MatrixElements" => WannierNLQG.MatrixElements.MATRIX_ELEMENTS_INTEGRATION_API);
-    owner_prefixes = Dict("MatrixElements" => ("src/MatrixElements/",)),
+    owner_prefixes = Dict("MatrixElements" => ("lib/WannierNLQGResponses/src/MatrixElements/",)),
     compiler_type_symbols = compiler_type_symbols,
     compiler_type_symbols_by_source = compiler_type_symbols_by_source,
 )

@@ -255,7 +255,19 @@ def _apply_curve_assignments(config: dict[str, Any], assignments: list[str] | No
 
 def _band_parser(subparsers: Any) -> None:
     parser = subparsers.add_parser(
-        "band", help="single, full-display, or audited precomputed-match band comparison"
+        "band",
+        help="single, full-display, or audited precomputed-match band comparison",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog=(
+            "Python runtime and publication checks:\n"
+            "  Select the Python interpreter with --python /path/to/python3 (handled by the\n"
+            "  Julia wrapper) or WANNIERNLQG_VISUALIZATION_PYTHON.\n"
+            "  Default PDF publication (--format both/pdf) enforces exact versions from\n"
+            "  scripts/visualization/requirements.txt plus LaTeX, Poppler (pdftoppm), and\n"
+            "  Ghostscript. Non-publication PNG preview (--format png) accepts compatible\n"
+            "  numpy>=1.26 and matplotlib>=3.8 (pass --style latex=false to skip TeX).\n"
+            "  See docs/VISUALIZATION.md for configuration examples."
+        ),
     )
     parser.add_argument("--config")
     parser.add_argument("--dump-default-config", action="store_true")
@@ -273,7 +285,22 @@ def _band_parser(subparsers: Any) -> None:
     parser.set_defaults(handler=_handle_band)
 
 def _response_parser(subparsers: Any) -> None:
-    parser = subparsers.add_parser("response", help="response-integral spectra")
+    parser = subparsers.add_parser(
+        "response",
+        help="response-integral spectra",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog=(
+            "Supported table scope and Python runtime:\n"
+            "  Reads classic '# Efermi Omega <components...>' tables (SC, IC, SSC, ISC,\n"
+            "  PDSC, PDIC). Newer response table schemas (SHC/ACSHC, LOR/LT/AHC/OM,\n"
+            "  BCDC/BCQC, SHG/JC/THG) should be read with their WannierNLQG Julia readers\n"
+            "  (e.g. read_spin_hall_result, read_linear_transport_result,\n"
+            "  read_orbital_magnetization_result) or a standard column loader.\n"
+            "  Select Python via --python /path/to/python3 or WANNIERNLQG_VISUALIZATION_PYTHON.\n"
+            "  PDF export uses pinned scripts/visualization/requirements.txt + LaTeX +\n"
+            "  pdftoppm + Ghostscript; --format png preview accepts numpy>=1.26, matplotlib>=3.8."
+        ),
+    )
     parser.add_argument("--config")
     parser.add_argument("--dump-default-config", action="store_true")
     parser.add_argument("--validate-only", action="store_true")
@@ -316,7 +343,22 @@ def _response_parser(subparsers: Any) -> None:
 
 
 def _kslice_parser(subparsers: Any) -> None:
-    parser = subparsers.add_parser("kslice", help="audited K-slice maps")
+    parser = subparsers.add_parser(
+        "kslice",
+        help="audited K-slice maps",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog=(
+            "Supported table scope and Python runtime:\n"
+            "  Reads headerless 2D (Nu, Nv) grid matrices paired with metadata.txt\n"
+            "  (SCK, ICK, SVK, QMK, BCK, QGK, QKK, SSCK, ISCK, PDSCK, PDICK).\n"
+            "  Tabular '# kx ky kz ...' K-slice files (SHCK/ACSHCK, AHCK/LORK/LTK/OMK,\n"
+            "  BCDCK/BCQCK, SHGK/JCK/THGK) should be read with read_spin_hall_result or\n"
+            "  a standard column loader.\n"
+            "  Select Python via --python /path/to/python3 or WANNIERNLQG_VISUALIZATION_PYTHON.\n"
+            "  PDF export uses pinned scripts/visualization/requirements.txt + LaTeX +\n"
+            "  pdftoppm + Ghostscript; --format png preview accepts numpy>=1.26, matplotlib>=3.8."
+        ),
+    )
     parser.add_argument("--config")
     parser.add_argument("--dump-default-config", action="store_true")
     parser.add_argument("--validate-only", action="store_true")
@@ -327,7 +369,7 @@ def _kslice_parser(subparsers: Any) -> None:
     parser.add_argument("--panel-manifest")
     parser.add_argument("--part", choices=("real", "imag", "abs", "phase"))
     parser.add_argument("--coordinate", choices=("fractional", "centered", "cartesian"))
-    parser.add_argument("--model-file", help="Historical relocation belongs to migrate_kslice_metadata.py; captured Geometry rejects model overrides")
+    parser.add_argument("--model-file", help="Rejected for captured Geometry metadata; regenerate current Geometry metadata with WannierNLQG instead of overriding model paths")
     parser.add_argument("--projection", choices=("intrinsic-plane", "kx-ky", "kx-kz", "ky-kz", "explicit"))
     parser.add_argument("--periodic-centered", action="store_true", default=None)
     parser.add_argument("--norm", choices=("linear", "diverging", "positive-log", "signed-log", "phase", "auto"))

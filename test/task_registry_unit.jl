@@ -50,6 +50,8 @@ const RegistryRuntime = WannierNLQG.Runtime
         push!(expected, (:injection_current, :conventional, calculation))
         push!(expected, (:injection_spin_current, :conventional, calculation))
         push!(expected, (:shift_spin_current, :conventional, calculation))
+        push!(expected, (:spin_hall_conductivity, :conventional, calculation))
+        push!(expected, (:ac_spin_hall_conductivity, :conventional, calculation))
         push!(expected, (:photon_drag_injection_current, :conventional, calculation))
     end
     for method in (:geometric_loop, :wilson_loop)
@@ -70,7 +72,7 @@ const RegistryRuntime = WannierNLQG.Runtime
             RegistryRuntime.calculation_symbol(definition.calculation),
         ) for definition in RegistryRuntime.TASK_DEFINITIONS
     )
-    @test length(RegistryRuntime.TASK_DEFINITIONS) == 63
+    @test length(RegistryRuntime.TASK_DEFINITIONS) == 67
     @test actual == expected
 
     expected_labels = Dict(
@@ -98,6 +100,8 @@ const RegistryRuntime = WannierNLQG.Runtime
         (:injection_current, :integral) => "IC",
         (:injection_spin_current, :integral) => "ISC",
         (:shift_spin_current, :integral) => "SSC",
+        (:spin_hall_conductivity, :integral) => "SHC",
+        (:ac_spin_hall_conductivity, :integral) => "ACSHC",
         (:photon_drag_injection_current, :integral) => "PDIC",
         (:shift_current, :kslice) => "SCK",
         (:quantum_hermitian_connection, :kslice) => "QHCK",
@@ -119,6 +123,8 @@ const RegistryRuntime = WannierNLQG.Runtime
         (:injection_current, :kslice) => "ICK",
         (:injection_spin_current, :kslice) => "ISCK",
         (:shift_spin_current, :kslice) => "SSCK",
+        (:spin_hall_conductivity, :kslice) => "SHCK",
+        (:ac_spin_hall_conductivity, :kslice) => "ACSHCK",
         (:photon_drag_injection_current, :kslice) => "PDICK",
     )
     actual_labels = Dict(
@@ -127,12 +133,30 @@ const RegistryRuntime = WannierNLQG.Runtime
             RegistryRuntime.calculation_symbol(definition.calculation),
         ) => definition.label for definition in RegistryRuntime.QUANTITY_SHORT_LABELS
     )
-    @test length(RegistryRuntime.QUANTITY_SHORT_LABELS) == 46
+    @test length(RegistryRuntime.QUANTITY_SHORT_LABELS) == 50
     @test actual_labels == expected_labels
-    @test length(unique(values(actual_labels))) == 46
-    @test count(pair -> pair[1][2] == :integral, collect(actual_labels)) == 15
-    @test count(pair -> pair[1][2] == :kslice, collect(actual_labels)) == 30
+    @test length(unique(values(actual_labels))) == 50
+    @test count(pair -> pair[1][2] == :integral, collect(actual_labels)) == 17
+    @test count(pair -> pair[1][2] == :kslice, collect(actual_labels)) == 32
     @test count(pair -> pair[1][2] == :kpath, collect(actual_labels)) == 1
+
+    runtime = WannierNLQG.WannierNLQGResponses.Runtime
+    for (q, label) in ((:spin_hall_conductivity, "SHC"), (:ac_spin_hall_conductivity, "ACSHC"))
+        for (calculation, short, wrong) in
+            ((:integral, label, :kslice), (:kslice, label * "K", :integral))
+            d = RegistryRuntime.task_definition(q, :conventional, calculation)
+            @test d.task == Symbol(q, "_", calculation)
+            @test d.requires_spin && d.tensor_rank == 3
+            @test d.matrix_policy == runtime.MATRIX_SPIN_HALL_CONDUCTIVITY
+            @test d.fourier_policy == runtime.FOURIER_SPIN
+            @test RegistryRuntime.normalize_quantity(lowercase(short)) == q
+            @test_throws ErrorException runtime.validate_quantity_short_label_calculation(
+                short,
+                q,
+                wrong,
+            )
+        end
+    end
 
     band_definition = RegistryRuntime.task_definition(:band_structure, :conventional, :kpath)
     @test band_definition.executor == RegistryRuntime.EXECUTOR_BAND_STRUCTURE

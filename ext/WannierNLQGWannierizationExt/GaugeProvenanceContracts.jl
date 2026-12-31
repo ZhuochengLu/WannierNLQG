@@ -8,15 +8,11 @@ function _with_generation_gauge_reuse(f::F) where {F}
     end
 end
 
-"""Read actual gauge inputs without digest-only reuse; retain scientific validation."""
-function _read_generation_gauge(
-    path::AbstractString;
-    construction_policy,
-    source,
-    reader = _read_star_covariant_paw_gauge_hdf5,
-)
-    # A previous digest-only memo cannot establish equality of current input.
-    # Re-read the actual gauge and retain the reader's scientific validation.
+"""Reject retired default star-gauge reads while preserving scientific-source revalidation for explicit readers."""
+function _read_generation_gauge(path::AbstractString; construction_policy, source, reader = nothing)
+    reader === nothing && throw(
+        ArgumentError("STAR_GAUGE_RETIRED: StarCovariantPAWGauge artifact reading is retired"),
+    )
     observed = IO.with_scientific_source(path; resolve_links = true) do filename
         reader(filename; construction_policy, source)
     end
@@ -155,79 +151,11 @@ function _build_generation_band_gauge_contract(
     validate_ordinary_construction_policy(construction_policy)
     if authority isa NativeDFTHamiltonian && gauge_hdf5 === nothing
         return _identity_band_frame_contract(num_bands, num_kpts)
-    elseif authority isa NativeDFTHamiltonian || authority isa SymmetrizedDFTHamiltonian
-        gauge_hdf5 === nothing && throw(
+    elseif authority isa NativeDFTHamiltonian
+        throw(
             ArgumentError(
-                "SYMMETRIZED_HAMILTONIAN_ARTIFACT_REQUIRED: wavefunction_gauge_hdf5 is missing",
+                "STAR_GAUGE_RETIRED: wavefunction_gauge_hdf5 star-gauge artifacts are retired",
             ),
-        )
-        path = abspath(something(gauge_hdf5))
-        restored = _read_generation_gauge(path; construction_policy, source)
-        _validate_star_gauge_source_identity(source, restored.payload)
-        artifact_authority = get(restored.payload.source_metadata, "authoritative_hamiltonian", "")
-        requested_authority = authoritative_hamiltonian_key(authority)
-        artifact_authority == requested_authority || throw(
-            ArgumentError(
-                "HAMILTONIAN_REFERENCE_MISMATCH: gauge artifact authority $(artifact_authority) differs from $(requested_authority)",
-            ),
-        )
-        target_band_gauge = if authority isa SymmetrizedDFTHamiltonian
-            audit = restored.payload.symmetrized_hamiltonian_audit
-            audit === nothing && throw(
-                ArgumentError(
-                    "SYMMETRIZED_HAMILTONIAN_DATA_REQUIRED: gauge artifact has no Reynolds-projected audit payload",
-                ),
-            )
-            SYMMETRIZED_DFT_BAND_GAUGE
-        else
-            SAWF_COMPLETED_NATIVE_DFT_BAND_GAUGE
-        end
-        # The formal frame transform is the value-bound raw-source to completed-frame
-        # map stored as `native_to_completed_rotations`.  The similarly shaped array in
-        # the symmetrized-Hamiltonian audit is independent Hamiltonian evidence and must
-        # not replace the frame transform merely because the requested authority is
-        # symmetrized.
-        transforms = copy(restored.payload.rotations)
-        size(transforms) == (num_bands, num_bands, num_kpts) || throw(
-            ArgumentError(
-                "BAND_FRAME_DIMENSION_MISMATCH: expected ($(num_bands), $(num_bands), $(num_kpts)), got $(size(transforms))",
-            ),
-        )
-        all(isfinite, transforms) ||
-            throw(ArgumentError("BAND_FRAME_NONFINITE: transform contains NaN or Inf"))
-        transform_definition = band_frame_transform_definition(transforms)
-        restored.band_frame_contract === nothing && throw(
-            ArgumentError(
-                "BAND_FRAME_EXPLICIT_MIGRATION_REQUIRED: actual current frame contract is missing",
-            ),
-        )
-        sealed = something(restored.band_frame_contract)
-        sealed.transform_definition == transform_definition ||
-            throw(ArgumentError("BAND_FRAME_TRANSFORM_VALUES_MISMATCH"))
-        sealed.source_band_gauge == NATIVE_DFT_BAND_GAUGE ||
-            throw(ArgumentError("BAND_FRAME_SOURCE_MISMATCH: source gauge differs"))
-        sealed.target_band_gauge == target_band_gauge ||
-            throw(ArgumentError("BAND_FRAME_TARGET_MISMATCH: target gauge differs"))
-        sealed.legacy && throw(ArgumentError("BAND_FRAME_COMPLETE_DATA_REQUIRED"))
-        return BandFrameTransformContract(
-            sealed.source_band_gauge,
-            sealed.target_band_gauge,
-            transforms,
-            sealed.transform_definition,
-            sealed.contract_definition,
-            sealed.gauge_definition,
-            sealed.metric_kind,
-            sealed.physical_isometry_maximum,
-            sealed.physical_isometry_tolerance,
-            sealed.replay_maximum,
-            sealed.replay_tolerance,
-            sealed.euclidean_nonunitarity_maximum,
-            sealed.minimum_singular_value,
-            sealed.maximum_condition_number,
-            sealed.schema,
-            sealed.schema_version,
-            sealed.status,
-            sealed.legacy,
         )
     end
     throw(ArgumentError("unsupported authoritative Hamiltonian backend"))
@@ -420,6 +348,18 @@ function read_qe_paw_spn_provenance(filename::AbstractString; verify_spn::Bool =
         num_kpoints = Int(payload["num_kpoints"]),
         num_kpts = Int(payload["num_kpoints"]),
         physical_metric = String(payload["physical_metric"]),
+        target_authority = String(get(payload, "target_authority", "full_parent")),
+        parent_audit_policy = String(get(payload, "parent_audit_policy", "legacy_hard_gate")),
+        parent_audit_status = String(get(payload, "parent_audit_status", "LEGACY_NOT_RECORDED")),
+        outer_mask_definition = String(
+            get(payload, "outer_mask_definition", "LEGACY_NOT_RECORDED"),
+        ),
+        frozen_mask_definition = String(
+            get(payload, "frozen_mask_definition", "LEGACY_NOT_RECORDED"),
+        ),
+        operator_target_contract_sha256 = String(
+            get(payload, "operator_target_contract_sha256", "LEGACY_NOT_RECORDED"),
+        ),
         spinor = Bool(payload["spinor"]),
         kpoints_fractional = kpoints,
         content_authentication = "NOT_PERFORMED",
@@ -448,18 +388,6 @@ function _with_spn_provenance_reuse(f::F) where {F}
     finally
         context.slot[] = nothing
     end
-end
-
-"""Capture file replacement and in-place changes after a content-verified read."""
-function _spn_validation_file_identity(path)
-    information = stat(path)
-    return (
-        information.device,
-        information.inode,
-        information.size,
-        information.mtime,
-        information.ctime,
-    )
 end
 
 """Validate actual SPN inputs afresh when no complete owned cache definition is available."""

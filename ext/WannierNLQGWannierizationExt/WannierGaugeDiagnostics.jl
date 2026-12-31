@@ -1,11 +1,6 @@
 # Gauge-chain diagnostics are deliberately array based. File identity and
 # artifact persistence live in the optional Wannierization extension.
 
-"""Materialize a k-indexed frame vector from the package k-last layout."""
-function _wannier_frame_vector(frames::Array{ComplexF64, 3})
-    return [Matrix{ComplexF64}(@view frames[:, :, kpoint]) for kpoint in axes(frames, 3)]
-end
-
 """Compare two subspaces using quantities invariant under independent k-local gauges."""
 function _compare_wannier_projectors(
     first_frames::Array{ComplexF64, 3},
@@ -70,13 +65,17 @@ unitary gauges inside either endpoint subspace.
 function _wannier_gauge_link_diagnostics(
     frames::Array{ComplexF64, 3},
     mmn::WannierMMN,
-    weights::AbstractVector{<:Real},
+    weights::AbstractVector{<:Real};
+    store_links::Union{Nothing, Array{ComplexF64, 4}} = nothing,
 )
     nb, nw, nk = size(frames)
     (mmn.num_bands, mmn.num_kpts) == (nb, nk) ||
         throw(DimensionMismatch("MMN dimensions disagree with diagnostic frames"))
     length(weights) == mmn.num_neighbors ||
         throw(DimensionMismatch("finite-difference weight count disagrees with MMN"))
+    store_links === nothing ||
+        size(store_links) == (nw, nw, mmn.num_neighbors, nk) ||
+        throw(DimensionMismatch("store_links buffer dimensions disagree with gauge links"))
     minimum_singular_values = fill(Inf, mmn.num_neighbors, nk)
     defects = zeros(Float64, mmn.num_neighbors, nk)
     contributions = zeros(Float64, mmn.num_neighbors, nk)
@@ -84,22 +83,30 @@ function _wannier_gauge_link_diagnostics(
     worst_source = 0
     worst_neighbor = 0
     worst_target = 0
-    for kpoint in 1:nk, neighbor in 1:mmn.num_neighbors
-        target = mmn.neighbors[neighbor, kpoint]
-        link =
-            @view(frames[:, :, kpoint])' *
-            @view(mmn.data[:, :, neighbor, kpoint]) *
-            @view(frames[:, :, target])
-        singular_values = svdvals(link)
-        minimum_singular_values[neighbor, kpoint] = minimum(singular_values)
-        defect = max(0.0, nw - sum(abs2, link))
-        defects[neighbor, kpoint] = defect
-        contributions[neighbor, kpoint] = Float64(weights[neighbor]) * defect / nk
-        if defect > maximum_defect
-            maximum_defect = defect
-            worst_source = kpoint
-            worst_neighbor = neighbor
-            worst_target = target
+    temp_vm = Matrix{ComplexF64}(undef, nw, nb)
+    link = Matrix{ComplexF64}(undef, nw, nw)
+    svd_buf = Matrix{ComplexF64}(undef, nw, nw)
+    for kpoint in 1:nk
+        v_source = @view frames[:, :, kpoint]
+        for neighbor in 1:mmn.num_neighbors
+            target = mmn.neighbors[neighbor, kpoint]
+            mul!(temp_vm, v_source', @view(mmn.data[:, :, neighbor, kpoint]))
+            mul!(link, temp_vm, @view(frames[:, :, target]))
+            if store_links !== nothing
+                copyto!(@view(store_links[:, :, neighbor, kpoint]), link)
+            end
+            copyto!(svd_buf, link)
+            singular_values = svdvals!(svd_buf)
+            minimum_singular_values[neighbor, kpoint] = minimum(singular_values)
+            defect = max(0.0, nw - sum(abs2, link))
+            defects[neighbor, kpoint] = defect
+            contributions[neighbor, kpoint] = Float64(weights[neighbor]) * defect / nk
+            if defect > maximum_defect
+                maximum_defect = defect
+                worst_source = kpoint
+                worst_neighbor = neighbor
+                worst_target = target
+            end
         end
     end
     omega_i = sum(contributions)

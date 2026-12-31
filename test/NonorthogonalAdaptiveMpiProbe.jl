@@ -456,6 +456,309 @@ end
     @test RUNTIME.integrate_response_mpi(node -> 2.0, domain, algorithm).value == 2.0
 end
 
+# External caller-owned MPI.COMM_WORLD lifecycle and compact retain_raw=false MPI regression
+# (executed directly under the catalogued NonorthogonalAdaptiveMpiProbe.jl process on ranks >= 2).
+if RANKS >= 2
+    @testset "External caller-owned MPI.COMM_WORLD lifecycle and compact retain_raw=false" begin
+        ext_root = joinpath(OUTPUT_ROOT, "external_mpi_ownership")
+        function _ext_probe_model(
+            shift::Float64;
+            raw_defect::Float64 = 0.0,
+            retain_raw::Bool = true,
+        )
+            lat = Matrix{Float64}(I, 3, 3)
+            rv = Int[0 1 -1; 0 0 0; 0 0 0]
+            hr = zeros(ComplexF64, 2, 2, 3)
+            sr = zeros(ComplexF64, 2, 2, 3)
+            pr = zeros(ComplexF64, 2, 2, 3, 3)
+            hr[:, :, 1] .= ComplexF64[0.4 + shift 0.8; 0.8 -0.4]
+            hr[1, 2, 1] += raw_defect
+            hr[2, 1, 1] -= raw_defect
+            hr[:, :, 2] .= ComplexF64[0.0 0.5; 0.0 0.0]
+            hr[:, :, 3] .= ComplexF64[0.0 0.0; 0.5 0.0]
+            sr[:, :, 1] .= Matrix{ComplexF64}(I, 2, 2)
+            pr[1, 1, 1, 1] = 0.1
+            pr[2, 2, 1, 1] = 0.35
+            return CORE.NonorthogonalLocalizedModel(
+                lattice = lat,
+                r_vectors = rv,
+                hamiltonian_r = hr,
+                overlap_r = sr,
+                position_r = pr,
+                retain_raw = retain_raw,
+            )
+        end
+
+        shared_input = CORE.NonorthogonalLocalizedInput(
+            _ext_probe_model(0.0);
+            parameters = (case = "external_mpi_probe",),
+            copy_data = false,
+        )
+        lor_task = TaskSpec(
+            id = "ext_mpi_lor",
+            quantity = "LOR",
+            method = "Conventional",
+            physics = LinearOpticalResponseParameters(
+                photon_energies = [0.7, 1.4],
+                fermi_energy = 0.0,
+                temperature = 300.0,
+                relaxation = SeparateRelaxation(gamma_intra_ev = 0.05, gamma_inter_ev = 0.05),
+            ),
+            numerics = nothing,
+            observable = FullTensor(),
+        )
+
+        # 1. Two consecutive normal runs sharing one NonorthogonalLocalizedInput under caller MPI.
+        for (idx, mesh) in ((1, (2, 1)), (2, (3, 1)))
+            cfg = TaskConfig(
+                model = shared_input,
+                sampling = BZMesh(k_mesh = mesh, spatial_dimension = 3),
+                tasks = [lor_task],
+                execution = ExecutionOptions(fourier_backend = "direct"),
+                output = OutputOptions(
+                    output_root = joinpath(ext_root, "normal_$(idx)"),
+                    progress_enabled = false,
+                ),
+            )
+            @test cfg.model === shared_input
+            res = WannierNLQG.run(cfg)
+            @test MPI.Initialized() && !MPI.Finalized() && !RUNTIME.MPI_BUNDLE_ACTIVE[]
+            RANK == 0 && @test !isempty(res.outputs)
+        end
+
+        # 2. Coordinated collective admission failure across all ranks.
+        bad_input =
+            RANK == 1 ?
+            CORE.NonorthogonalLocalizedInput(_ext_probe_model(0.25); copy_data = false) :
+            shared_input
+        caught_bad = false
+        try
+            WannierNLQG.run(
+                TaskConfig(
+                    model = bad_input,
+                    sampling = BZMesh(k_mesh = (2, 1), spatial_dimension = 3),
+                    tasks = [lor_task],
+                    execution = ExecutionOptions(fourier_backend = "direct"),
+                    output = OutputOptions(
+                        output_root = joinpath(ext_root, "coordinated_fail"),
+                        progress_enabled = false,
+                    ),
+                ),
+            )
+        catch
+            caught_bad = true
+        end
+        @test caught_bad
+        @test MPI.Initialized() && !MPI.Finalized() && !RUNTIME.MPI_BUNDLE_ACTIVE[]
+
+        # 3. Caller communicator remains healthy across Allreduce and Barrier.
+        @test MPI.Allreduce(RANK + 1, +, COMM) == (RANKS * (RANKS + 1)) ÷ 2
+        MPI.Barrier(COMM)
+
+        # 4. Third run with 1 k-point exercises empty-work ranks (rank >= 1) and succeeds.
+        res3 = WannierNLQG.run(
+            TaskConfig(
+                model = shared_input,
+                sampling = BZMesh(k_mesh = (1, 1), spatial_dimension = 3),
+                tasks = [lor_task],
+                execution = ExecutionOptions(fourier_backend = "direct"),
+                output = OutputOptions(
+                    output_root = joinpath(ext_root, "empty_work_rank"),
+                    progress_enabled = false,
+                ),
+            ),
+        )
+        @test MPI.Initialized() && !MPI.Finalized() && !RUNTIME.MPI_BUNDLE_ACTIVE[]
+        RANK == 0 && @test !isempty(res3.outputs)
+
+        # 5. Compact retain_raw=false with 1 k-point (empty-work rank >= 1) emits null JSON diagnostics.
+        compact_input = CORE.NonorthogonalLocalizedInput(
+            _ext_probe_model(0.0; raw_defect = 1e-12, retain_raw = false);
+            parameters = (case = "external_mpi_compact",),
+            copy_data = false,
+        )
+        compact_dir = joinpath(ext_root, "compact_empty_rank")
+        res4 = WannierNLQG.run(
+            TaskConfig(
+                model = compact_input,
+                sampling = BZMesh(k_mesh = (1, 1), spatial_dimension = 3),
+                tasks = [lor_task],
+                execution = ExecutionOptions(fourier_backend = "direct"),
+                output = OutputOptions(output_root = compact_dir, progress_enabled = true),
+            ),
+        )
+        @test MPI.Initialized() && !MPI.Finalized() && !RUNTIME.MPI_BUNDLE_ACTIVE[]
+        if RANK == 0
+            @test !isempty(res4.outputs)
+            jsonl_paths = [
+                joinpath(root, name) for (root, _, files) in walkdir(compact_dir) for
+                name in files if name == "progress.jsonl"
+            ]
+            @test !isempty(jsonl_paths)
+            jsonl = join(read.(jsonl_paths, String), "\n")
+            @test occursin("\"raw_diagnostics_status\":\"not_evaluated_raw_not_retained\"", jsonl)
+            @test occursin("\"original_normalized_eigen_residual\":null", jsonl)
+        end
+
+        # 6. Cross-rank compact mismatch ("same effective, different raw") is rejected collectively.
+        mismatch_raw_input =
+            RANK == 1 ?
+            CORE.NonorthogonalLocalizedInput(
+                _ext_probe_model(0.0; raw_defect = -1e-12, retain_raw = false);
+                parameters = (case = "external_mpi_compact",),
+                copy_data = false,
+            ) : compact_input
+        caught_compact = false
+        try
+            WannierNLQG.run(
+                TaskConfig(
+                    model = mismatch_raw_input,
+                    sampling = BZMesh(k_mesh = (2, 1), spatial_dimension = 3),
+                    tasks = [lor_task],
+                    execution = ExecutionOptions(fourier_backend = "direct"),
+                    output = OutputOptions(
+                        output_root = joinpath(ext_root, "compact_mismatch"),
+                        progress_enabled = false,
+                    ),
+                ),
+            )
+        catch
+            caught_compact = true
+        end
+        @test caught_compact
+        @test MPI.Initialized() && !MPI.Finalized() && !RUNTIME.MPI_BUNDLE_ACTIVE[]
+        MPI.Barrier(COMM)
+
+        # 7. Root-I/O failure on native model path (output_root points to an existing regular file):
+        #    both ranks must throw synchronously without deadlocking, preserving caller MPI.
+        blocked_native_root = joinpath(ext_root, "blocked_native_root.file")
+        if RANK == 0
+            write(blocked_native_root, "regular file blocking mkpath\n")
+        end
+        MPI.Barrier(COMM)
+        caught_native_io = false
+        native_io_error = ""
+        try
+            WannierNLQG.run(
+                TaskConfig(
+                    model = shared_input,
+                    sampling = BZMesh(k_mesh = (2, 1), spatial_dimension = 3),
+                    tasks = [lor_task],
+                    execution = ExecutionOptions(fourier_backend = "direct"),
+                    output = OutputOptions(
+                        output_root = blocked_native_root,
+                        progress_enabled = false,
+                    ),
+                ),
+            )
+        catch exception
+            caught_native_io = true
+            native_io_error = sprint(showerror, exception)
+        end
+        @test caught_native_io
+        @test occursin("global root setup failed", native_io_error)
+        @test MPI.Initialized() && !MPI.Finalized() && !RUNTIME.MPI_BUNDLE_ACTIVE[]
+        @test MPI.Allreduce(RANK + 1, +, COMM) == (RANKS * (RANKS + 1)) ÷ 2
+        MPI.Barrier(COMM)
+
+        # 8. Root-I/O failure on file/HDF5 ModelInput path (output_root points to an existing regular file):
+        #    both ranks must throw synchronously without deadlocking, preserving caller MPI.
+        bundle_path = joinpath(ext_root, "minimal_bundle.h5")
+        blocked_file_root = joinpath(ext_root, "blocked_file_root.file")
+        if RANK == 0
+            write(blocked_file_root, "regular file blocking mkpath\n")
+            lat_b = 2.0 .* Matrix{Float64}(I, 3, 3)
+            rvec_b = [-1 0 1; 0 0 0; 0 0 0]
+            h_b = zeros(ComplexF64, 2, 2, 3)
+            h_b[:, :, 2] .= ComplexF64[-0.5 0.0; 0.0 0.7]
+            h_b[:, :, 1] .= ComplexF64[0.1 0.05; 0.05 -0.1]
+            h_b[:, :, 3] .= h_b[:, :, 1]'
+            r_b = zeros(ComplexF64, 2, 2, 3, 3)
+            r_b[1, 2, 1, 2] = 0.2
+            r_b[2, 1, 1, 2] = 0.2
+            centers_b = zeros(Float64, 2, 3)
+            WannierNLQG.IO.write_real_space_operator_bundle(
+                bundle_path,
+                lat_b,
+                ones(Int, 3),
+                Dict(
+                    CORE.REAL_SPACE_HAMILTONIAN => CORE.RealSpaceOperator(
+                        CORE.RealSpaceOperatorSymmetrySpec(CORE.REAL_SPACE_HAMILTONIAN, 0, 1, 1),
+                        rvec_b,
+                        h_b,
+                    ),
+                    CORE.REAL_SPACE_POSITION => CORE.RealSpaceOperator(
+                        CORE.RealSpaceOperatorSymmetrySpec(CORE.REAL_SPACE_POSITION, 1, -1, 1),
+                        rvec_b,
+                        r_b,
+                    ),
+                );
+                overwrite = true,
+                geometry = Dict(
+                    "wannier_center_policy" => "symmetrize",
+                    "real_space_replica_policy" => "input",
+                    "production_eligible" => true,
+                    "minimum_distance_materialized" => false,
+                    "mp_grid" => [2, 1, 1],
+                    "wannier_center_tolerance" => 1.0e-8,
+                    "wigner_seitz_tolerance" => 1.0e-5,
+                    "wigner_seitz_search_size" => 3,
+                    "raw_wannier_centers_cartesian" => centers_b,
+                    "raw_wannier_centers_fractional" => centers_b * inv(lat_b),
+                    "final_wannier_centers_cartesian" => centers_b,
+                    "final_wannier_centers_fractional" => centers_b * inv(lat_b),
+                    "center_alignment_lattice_shifts" => zeros(Int, 2, 3),
+                    "replica_mapping_reference" => repeat("0", 64),
+                ),
+            )
+        end
+        MPI.Barrier(COMM)
+        caught_file_io = false
+        file_io_error = ""
+        try
+            WannierNLQG.run(
+                TaskConfig(
+                    model = ModelInput(real_space_operator_bundle_file = bundle_path),
+                    sampling = BZMesh(k_mesh = (2, 1, 1)),
+                    tasks = [lor_task],
+                    execution = ExecutionOptions(fourier_backend = "direct"),
+                    output = OutputOptions(
+                        output_root = blocked_file_root,
+                        progress_enabled = false,
+                    ),
+                ),
+            )
+        catch exception
+            caught_file_io = true
+            file_io_error = sprint(showerror, exception)
+        end
+        @test caught_file_io
+        @test occursin("global root setup failed", file_io_error)
+        @test MPI.Initialized() && !MPI.Finalized() && !RUNTIME.MPI_BUNDLE_ACTIVE[]
+        @test MPI.Allreduce(RANK + 1, +, COMM) == (RANKS * (RANKS + 1)) ÷ 2
+        MPI.Barrier(COMM)
+
+        # Follow-up normal ModelInput run confirms caller communicator remains fully usable.
+        res_file_ok = WannierNLQG.run(
+            TaskConfig(
+                model = ModelInput(real_space_operator_bundle_file = bundle_path),
+                sampling = BZMesh(k_mesh = (2, 1, 1)),
+                tasks = [lor_task],
+                execution = ExecutionOptions(fourier_backend = "direct"),
+                output = OutputOptions(
+                    output_root = joinpath(ext_root, "file_model_ok"),
+                    progress_enabled = false,
+                ),
+            ),
+        )
+        @test MPI.Initialized() && !MPI.Finalized() && !RUNTIME.MPI_BUNDLE_ACTIVE[]
+        RANK == 0 && @test !isempty(res_file_ok.outputs)
+        MPI.Barrier(COMM)
+        RANK == 0 && println("MPI_ROOT_IO_FAILURE_SYNC_PASS")
+        RANK == 0 && println("EXTERNAL_MPI_OWNERSHIP_PROBE_PASS")
+    end
+end
+
 write(
     joinpath(OUTPUT_ROOT, "rank-$(RANK).json"),
     JSON3.write(

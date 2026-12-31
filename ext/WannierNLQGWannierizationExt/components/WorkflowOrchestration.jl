@@ -4,8 +4,7 @@ import WannierNLQG.Core: validate_ordinary_construction_policy
 
 import HDF5
 import JSON3
-import LinearAlgebra: I, svdvals
-import MPI
+import LinearAlgebra: I, mul!, svdvals, svdvals!
 import SHA
 import WannierNLQG.Core
 import WannierNLQG.IO
@@ -42,16 +41,12 @@ import ..WannierizationInternalSupport:
     REPRESENTATION_VALIDATION_UNDETERMINED,
     RepresentationCompatibilityReport,
     ExternalOverlapProjectionMatrices,
-    FarBandCovarianceCorrection,
     NativeQEPAWMatrices,
     NativeEigenstateGauge,
     NativeVASPPAWMatrices,
     PAWGaugeThresholds,
     PAWSCDMInitialization,
     WannierizationConfig,
-    StarCovariantPAWGauge,
-    SymmetryCompletedQEPAWMatrices,
-    SymmetrizedDFTHamiltonian,
     TargetSubspaceQualificationContract,
     VASPPAWMatrixElementResult,
     VASPPAWParityThresholds,
@@ -74,7 +69,6 @@ import ..WannierizationInternalSupport:
     write_tb_symmetry_qualification_group,
     updated_wannierization_result,
     band_sewing_backend_key,
-    discrete_hamiltonian_correction_key,
     wavefunction_gauge_backend_key,
     projection_basis_definition,
     replace_wannierization_config
@@ -87,16 +81,21 @@ import ..RepresentationPreparation:
     effective_wannierization_algorithms,
     effective_wannierization_mode,
     generate_amn,
+    identity_band_representation,
+    identity_wannier_plan,
+    no_symmetry_compatibility_contract,
+    pdwf_enabled,
     read_wannier_amn,
     record_wannier_gauge_link_summary!,
+    reject_unsupported_wannierization_execution_modes,
     representation_source,
     symmetry_constraints_applied,
+    validate_no_symmetry_identity_representation,
     wannier_gauge_link_diagnostics,
     read_native_source,
     validate_band_representation_compatibility,
     validate_wannierization_config
 import ..PAWMatrixElements:
-    _star_hamiltonian_correction_metadata,
     with_spn_provenance_reuse,
     native_preparation_source_files,
     preparation_implementation_paths,
@@ -105,32 +104,19 @@ import ..PAWMatrixElements:
     generate_vasp_paw_matrix_elements_impl,
     paw_metric_passes,
     read_augmentation_aware_native_source,
-    read_star_covariant_paw_gauge_hdf5,
     star_authoritative_hamiltonian_metadata,
     star_authoritative_hamiltonian_definition,
-    star_hamiltonian_correction_definition,
-    star_rotate_parent_amn,
-    star_rotate_parent_mmn,
-    star_transform_sewing_gauge,
-    validate_star_gauge_source_identity,
     generate_qe_paw_matrix_elements,
-    generate_symmetry_completed_qe_paw_matrix_elements,
     read_paw_scdm_input_artifact
 import ..SolverCheckpoint:
     checkpoint_stopping_reason,
-    agree_terminal_checkpoint_definition,
-    agree_scientific_definition_stream,
     finite_difference_weights,
-    identity_band_representation,
-    identity_wannier_plan,
-    no_symmetry_compatibility_contract,
-    solve_symmetry_adapted_wannierization,
-    validate_no_symmetry_identity_representation,
     wannierization_production_eligible,
     wannierization_scoped_production_eligible,
     wannierization_result_is_finite,
     read_wannierization_checkpoint_hdf5,
     write_wannierization_checkpoint_hdf5
+import ..FastWannierEngine: resolve_pdwf_config_windows, solve_wannierization_config
 import ..OperatorExport:
     atomic_checkpoint_copy,
     bind_packed_checkpoint_publication!,
@@ -143,7 +129,6 @@ import ..OperatorExport:
     validate_completed_operator_set,
     operator_profile_source_files,
     wannier_operator_target_contract,
-    wannierization_observer,
     tb_symmetry_incomplete,
     tb_symmetry_unavailable,
     wannierization_output_paths,

@@ -114,26 +114,14 @@ class BandBranchTests(unittest.TestCase):
         with self.assertRaisesRegex(VisualizationError, 'coordinates disagree'):
             self.parse(value)
 
-    def test_old_schema_requires_explicit_conversion_and_preserves_source(self):
+    def test_old_schema_rejected_by_current_reader(self):
         value = json.loads((ROOT / 'test/visualization/fixtures/band_path.json').read_text())
         value['schema_version'] = '1.0'
         value.pop('connected_branches')
-        source, destination = self.directory / 'old.json', self.directory / 'new.json'
+        source = self.directory / 'old.json'
         source.write_text(json.dumps(value))
-        original = source.read_bytes()
-        with self.assertRaisesRegex(VisualizationError, 'explicitly migrate'):
+        with self.assertRaisesRegex(VisualizationError, 'unsupported WannierNLQG kpath schema_version'):
             _path_contract(source, 3, np.array([[0, 0, 0], [.25, 0, 0], [.5, 0, 0]]))
-        spec = importlib.util.spec_from_file_location('migration', ROOT / 'scripts/migrate_kpath.py')
-        module = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(module)
-        result = module.migrate(source, destination)
-        self.assertEqual(source.read_bytes(), original)
-        self.assertEqual(result['node_chain'], value['node_chain'])
-        self.assertEqual(result['segments'], value['segments'])
-        with self.assertRaises(ValueError):
-            module.migrate(source, source)
-        with self.assertRaises(ValueError):
-            module.migrate(source, destination)
 
 
 if __name__ == '__main__':

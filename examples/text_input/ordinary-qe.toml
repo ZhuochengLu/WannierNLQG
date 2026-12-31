@@ -13,7 +13,7 @@ initialization = "amn"
 [output]
 final_tb_symmetry_report_enabled = false
 model_file = "results/ordinary.h5"
-# checkpoint_hdf5 = "results/ordinary.wannierization.h5"  # Optional restart artifact
+# checkpoint_hdf5 = "results/ordinary.wannierization.h5"  # optional terminal snapshot
 profile = "hamiltonian_position"
 num_print_cycles = 1
-num_dump_cycles = 100
+num_dump_cycles = 0

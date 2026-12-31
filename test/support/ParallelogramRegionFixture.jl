@@ -21,6 +21,12 @@ const INTEGRAL_SOURCE_FILE = only(
         method in methods(WannierNLQG.Runtime._run_integral_bundle_owned!)
     ),
 )
+const POINT_EVALUATION_SOURCE_FILE = only(
+    unique(
+        normpath(string(method.file)) for
+        method in methods(WannierNLQG.Runtime.ResponseGridConsumer)
+    ),
+)
 const MOMENTUM = (0.06, -0.04, 0.0)
 
 """A small noncentrosymmetric, dispersive two-band Hamiltonian; recording changes no values."""
@@ -35,12 +41,19 @@ function hamiltonian(k, parameters)
                 normpath(string(frame.file)) == PREFLIGHT_SOURCE_FILE,
             frames,
         )
-        integral = any(
+        point_evaluation = any(
             frame ->
-                string(frame.func) == "execute_point!" &&
+                string(frame.func) in ("ResponseGridConsumer", "evaluate_response_point!") &&
+                normpath(string(frame.file)) == POINT_EVALUATION_SOURCE_FILE,
+            frames,
+        )
+        integral_driver = any(
+            frame ->
+                string(frame.func) in ("point_value!", "execute_point!") &&
                 normpath(string(frame.file)) == INTEGRAL_SOURCE_FILE,
             frames,
         )
+        integral = point_evaluation && integral_driver
         selected =
             preflight && !integral ? PREFLIGHT_CARTESIAN_POINTS :
             integral && !preflight ? OWNED_CARTESIAN_POINTS : UNKNOWN_CARTESIAN_POINTS

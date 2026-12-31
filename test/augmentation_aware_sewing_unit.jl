@@ -104,8 +104,7 @@ strict_sewing_identity() = WannierNLQG.SymmetryFoundation.SymmetryOperation(
         legacy_restart;
         input = (sewing_backend = STRICT_SEWING_W.AugmentationAwareSewing(),),
     )
-    @test STRICT_SEWING_W._restart_config_repr(legacy_restart) !=
-          STRICT_SEWING_W._restart_config_repr(strict_restart)
+    @test legacy_restart.input.sewing_backend != strict_restart.input.sewing_backend
     @test !isdefined(STRICT_SEWING_W, :_restart_config_sha256_pre_v2_11)
 end
 
@@ -1043,37 +1042,52 @@ end
     @test occursin("FROZEN_NOT_CONTAINED", sprint(showerror, frozen_error))
 end
 
-@testset "VASP PAW star-gauge completion shape and formatted roundtrip" begin
+@testset "strict PAW residual maxima propagate NaN and handle near-threshold checks" begin
     extension = first(STRICT_SEWING_W._load_wannierization_extension!()).PAWMatrixElements
-    workflow = first(STRICT_SEWING_W._load_wannierization_extension!()).WorkflowOrchestration
-    rotations = zeros(ComplexF64, 2, 2, 2)
-    rotations[:, :, 1] .= Matrix{ComplexF64}(I, 2, 2)
-    rotations[:, :, 2] .= ComplexF64[0 1; -1 0]
-    validated = Base.invokelatest(workflow._validate_square_star_gauge_rotations, rotations, 2, 2)
-    @test validated == rotations
-    @test_throws ArgumentError Base.invokelatest(
-        workflow._validate_square_star_gauge_rotations,
-        zeros(ComplexF64, 2, 1, 2),
-        2,
-        2,
-    )
+    # _strict_exceeds truth table
+    @test Base.invokelatest(extension._strict_exceeds, NaN, 0.0)
+    @test Base.invokelatest(extension._strict_exceeds, NaN, 1.0)
+    @test !Base.invokelatest(extension._strict_exceeds, 1.0, NaN)
+    @test !Base.invokelatest(extension._strict_exceeds, NaN, NaN)
+    @test Base.invokelatest(extension._strict_exceeds, 2.0, 1.0)
+    @test !Base.invokelatest(extension._strict_exceeds, 1.0, 1.0)
 
-    amn = WannierNLQG.IO.WannierAMN(2, 2, 1, reshape(ComplexF64[1, 2, 3, 4], 2, 1, 2))
-    mmn_data = zeros(ComplexF64, 2, 2, 1, 2)
-    mmn_data[:, :, 1, 1] .= ComplexF64[1 2im; -2im 3]
-    mmn_data[:, :, 1, 2] .= ComplexF64[4 1; 1 5]
-    mmn = WannierNLQG.IO.WannierMMN(2, 2, 1, mmn_data, reshape([2, 1], 1, 2), zeros(Int, 3, 1, 2))
-    rotated_amn = Base.invokelatest(extension._star_rotate_parent_amn, amn, rotations)
-    rotated_mmn = Base.invokelatest(extension._star_rotate_parent_mmn, mmn, rotations)
-    @test rotated_amn.data[:, :, 2] ≈ rotations[:, :, 2]' * amn.data[:, :, 2]
-    @test rotated_mmn.data[:, :, 1, 1] ≈
-          rotations[:, :, 1]' * mmn.data[:, :, 1, 1] * rotations[:, :, 2]
-    mktempdir() do directory
-        amn_file =
-            WannierNLQG.IO.write_wannier_amn(joinpath(directory, "completed.amn"), rotated_amn)
-        mmn_file =
-            WannierNLQG.IO.write_wannier_mmn(joinpath(directory, "completed.mmn"), rotated_mmn)
-        @test WannierNLQG.IO.read_wannier_amn(amn_file).data ≈ rotated_amn.data atol = 5.0e-15
-        @test WannierNLQG.IO.read_wannier_mmn(mmn_file).data ≈ rotated_mmn.data atol = 5.0e-15
-    end
+    # _strict_max_abs_diff_identity must strictly propagate NaN in both diag and off-diag entries.
+    mat_diag_nan = Matrix{ComplexF64}(I, 2, 2)
+    mat_diag_nan[1, 1] = ComplexF64(NaN, 0.0)
+    @test isnan(Base.invokelatest(extension._strict_max_abs_diff_identity, mat_diag_nan))
+    mat_off_nan = Matrix{ComplexF64}(I, 2, 2)
+    mat_off_nan[1, 2] = ComplexF64(0.0, NaN)
+    @test isnan(Base.invokelatest(extension._strict_max_abs_diff_identity, mat_off_nan))
+
+    # _strict_unitarity_residuals! must propagate NaN rather than returning finite values.
+    scratch = zeros(ComplexF64, 2, 2)
+    left_res, right_res =
+        Base.invokelatest(extension._strict_unitarity_residuals!, scratch, mat_off_nan)
+    @test isnan(left_res) && isnan(right_res)
+
+    # _strict_update_maximum! transitions finite -> NaN and retains NaN against later finite updates.
+    maxima = Dict{String, Float64}("m" => 1.0e-3)
+    contexts = Dict{String, String}("m" => "init")
+    Base.invokelatest(extension._strict_update_maximum!, maxima, contexts, "m", NaN, "nan_ctx")
+    @test isnan(maxima["m"])
+    @test contexts["m"] == repr("nan_ctx")
+    Base.invokelatest(extension._strict_update_maximum!, maxima, contexts, "m", 10.0, "later")
+    @test isnan(maxima["m"])
+    @test contexts["m"] == repr("nan_ctx")
+
+    # _strict_sewing_gate fails closed on NaN and near-threshold exceedance, passes at exact boundary.
+    @test Base.invokelatest(extension._strict_sewing_gate, "test_gate", 5.0e-6, 5.0e-6) === nothing
+    @test_throws ArgumentError Base.invokelatest(
+        extension._strict_sewing_gate,
+        "test_gate",
+        nextfloat(5.0e-6),
+        5.0e-6,
+    )
+    @test_throws ArgumentError Base.invokelatest(
+        extension._strict_sewing_gate,
+        "test_gate",
+        NaN,
+        5.0e-6,
+    )
 end

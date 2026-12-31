@@ -15,7 +15,6 @@ let
 end
 
 const TEST_SUITE_STARTED_NS = time_ns()
-using JuliaFormatter
 using WannierNLQG
 
 # Establish native BLAS state in this actual test process, including cached loads.
@@ -66,6 +65,9 @@ const TEST_SELECTION = CITestPlan.resolve_test_selection()
 const RUN_FAST_TESTS = TEST_SELECTION.mode == "fast"
 const RUN_FULL_SHARD = TEST_SELECTION.mode == "full-shard"
 const RUN_MPI_TESTS = TEST_SELECTION.mode == "mpi-only"
+const RUN_FAST_READINESS =
+    RUN_FAST_TESTS &&
+    (TEST_SELECTION.shard === nothing || TEST_SELECTION.shard == CITestPlan.FAST_READINESS_SHARD)
 const MPI_APPLICATION = get(ENV, "WANNIERNLQG_MPI_APPLICATION", "")
 isempty(MPI_APPLICATION) ||
     (
@@ -82,13 +84,23 @@ else
     nothing
 end
 
+const FAST_INVENTORY_COUNT = if RUN_FAST_TESTS
+    if TEST_SELECTION.shard === nothing
+        length(CITestPlan.FAST_TEST_FILES)
+    else
+        length(CITestPlan.fast_shard_files(something(TEST_SELECTION.shard)))
+    end
+else
+    0
+end
+
 println(
     "[test-suite] mode=$(TEST_SELECTION.mode) " *
     "shard=$(something(TEST_SELECTION.shard, "none")) " *
     "fixture=examples/fixtures/synthetic_runtime",
 )
 println(
-    "[test-suite:inventory] fast=$(RUN_FAST_TESTS ? length(CITestPlan.FAST_TEST_FILES) : 0) " *
+    "[test-suite:inventory] fast=$(FAST_INVENTORY_COUNT) " *
     "full=$(RUN_FULL_SHARD ? length(CITestPlan.full_shard_files(something(TEST_SELECTION.shard))) : 0) " *
     "mpi=$(RUN_MPI_TESTS ? length(CITestPlan.MPI_GATE_NAMES) + length(CITestPlan.MPI_TEST_FILES) : 0)",
 )
@@ -127,10 +139,10 @@ function format_succeeds()
     started_ns = time_ns()
     println("[gate:start] name=JuliaFormatter")
     flush(stdout)
-    ok = all(
-        path -> JuliaFormatter.format(path; overwrite = false, verbose = false),
-        formatter_paths(),
-    )
+    @eval import JuliaFormatter
+    ok = Base.invokelatest() do
+        all(path -> JuliaFormatter.format(path; overwrite = false, verbose = false), formatter_paths())
+    end
     elapsed_s = (time_ns() - started_ns) / 1.0e9
     status = ok ? "pass" : "fail"
     stream = ok ? stdout : stderr
@@ -139,6 +151,28 @@ function format_succeeds()
         "[gate:$(status)] name=JuliaFormatter elapsed_s=$(round(elapsed_s; digits = 3))",
     )
     return ok
+end
+
+function run_fast_readiness_gates()
+    @testset "fast readiness gates" begin
+        @test format_succeeds()
+        entries = [(script, script_cmd(script)) for script in FAST_READINESS_SCRIPTS]
+        output_root = get(ENV, "WANNIERNLQG_TEST_OUTPUT_ROOT", "")
+        isempty(output_root) && (output_root = mktempdir())
+        records =
+            ReadinessGateRunner.run_readiness_gates(entries; jobs = READINESS_JOBS, output_root)
+        for record in records
+            if record.exit_code != 0
+                println("[gate:failure-log] name=$(record.name) log=$(record.log_path)")
+                print(read(record.log_path, String))
+                flush(stdout)
+            end
+            @testset "$(record.name)" begin
+                @test record.exit_code == 0
+            end
+        end
+    end
+    return nothing
 end
 
 function include_test_file(name::AbstractString)
@@ -163,225 +197,23 @@ function include_test_file(name::AbstractString)
     end
 end
 
-# Shared in-memory writers used by several Fast and Full units.
+# Shared in-memory helpers used across Fast, Full, and sharded Fast units.
 include_test_file("OperatorBundleTestSupport.jl")
 include_test_file("WannierizationFixtureSupport.jl")
 include_test_file("ResponseTestSupport.jl")
+include_test_file("SpectralResponseTestSupport.jl")
 include_test_file("DocumentedExampleTestSupport.jl")
 
-const PRE_SHARD_FAST_TEST_FILES = (
-    "orthogonal_geometry_analytic_unit.jl",
-    "berry_geometry_backend_runtime_unit.jl",
-    "berry_multipole_dc_unit.jl",
-    "berry_multipole_runtime_unit.jl",
-    "berry_geometry_fourier_unit.jl",
-    "berry_multipole_periodic_unit.jl",
-    "berry_multipole_dirac_unit.jl",
-    "berry_geometry_multiband_unit.jl",
-    "task_configuration_unit.jl",
-    "task_input_unit.jl",
-    "task_input_energy_axes_unit.jl",
-    "task_input_overrides_unit.jl",
-    "workflow_task_input_unit.jl",
-    "scientific_publication_unit.jl",
-    "jc_zero_energy_unit.jl",
-    "release_smoke_unit.jl",
-    "mpi_runtime_environment_unit.jl",
-    "synthetic_runtime_fixture_unit.jl",
-    "shared_interpolation_unit.jl",
-    "per_task_execution_unit.jl",
-    "shared_input_contract_unit.jl",
-    "prepared_cleanup_unit.jl",
-    "documented_examples_unit.jl",
-    "architecture_unit.jl",
-    "architecture_contracts_unit.jl",
-    "api_snapshot_unit.jl",
-    "operator_bundle_runtime_unit.jl",
-    "packed_construction_evidence_unit.jl",
-    "target_subspace_persistence_unit.jl",
-    "band_public_schema_unit.jl",
-    "band_public_downstream_unit.jl",
-    "storage_schema_compatibility_unit.jl",
-    "band_structure_unit.jl",
-    "tb_detection_compatibility_boundary_unit.jl",
-    "symmetrization_unit.jl",
-    "wannierization_config_architecture_unit.jl",
-    "representation_compatibility_unit.jl",
-    "projection_representation_models_unit.jl",
-    "projection_representation_group_algebra_unit.jl",
-    "projection_representation_corepresentation_unit.jl",
-    "projection_representation_intertwiner_unit.jl",
-    "projection_character_reduction_unit.jl",
-    "projection_representation_search_unit.jl",
-    "projection_representation_materialization_unit.jl",
-    "vasp_paw_matrix_elements_unit.jl",
-    "qe_paw_matrix_elements_unit.jl",
-    "wannier_operator_file_protocol_unit.jl",
-    "independent_schema_versions_unit.jl",
-    "wannier_uiu_generation_unit.jl",
-    "wannier_hamiltonian_operator_generation_unit.jl",
-    "target_scope_authority_unit.jl",
-    "magnetic_wannierization_unit.jl",
-    "gauge_aware_symmetrization_unit.jl",
-    "wannier_center_replica_policy_unit.jl",
-    "mdrs_runtime_unit.jl",
-    "packed_spin_fourier_unit.jl",
-    "task_registry_unit.jl",
-    "berry_external_hct_unit.jl",
-    "injection_spin_current_unit.jl",
-    "shift_spin_current_unit.jl",
-    "zeeman_interband_unit.jl",
-    "mixed_fourier_unit.jl",
-    "mixed_position_component_pack_unit.jl",
-    "spectral_block_route_unit.jl",
-    "wannier_center_convention_unit.jl",
-    "projector_covariant_full_unit.jl",
-    "projector_registered_paths_unit.jl",
-    "result_writer_precision_unit.jl",
-    "fourier_execution_plan_unit.jl",
-    "source_gauge_pruning_unit.jl",
-    "transition_optimization_unit.jl",
-    "evidence_hashing_unit.jl",
-    "license_metadata_unit.jl",
-    "release_whitelist_unit.jl",
-    "response_symmetry_catalog_unit.jl",
-    "source_documentation_audit_unit.jl",
-)
-
-const PRE_SHARD_FULL_ONLY_TEST_FILES = (
-    "per_task_symmetry_unit.jl",
-    "per_task_parallel_unit.jl",
-    "documented_examples_full_unit.jl",
-    "symmetrization_extension_lifecycle_unit.jl",
-    "response_symmetry_group_reporting_unit.jl",
-    "response_symmetry_unit.jl",
-    "wannierization_unit.jl",
-    "wannierization_construction_solver_unit.jl",
-    "periodic_checkpoint_metadata_unit.jl",
-    "solver_stage_lifecycle_unit.jl",
-    "storage_schema_fresh_process_unit.jl",
-    "paw_scdm_initialization_unit.jl",
-    "wannier_gauge_chain_unit.jl",
-    "projection_representation_persistence_unit.jl",
-    "qe_paw_coefficient_sewing_unit.jl",
-    "augmentation_aware_sewing_unit.jl",
-    "diagnostic_augmentation_sewing_unit.jl",
-    "star_covariant_paw_gauge_unit.jl",
-    "diagnostic_symmetry_construction_unit.jl",
-    "star_fixed_schema_unification_unit.jl",
-    "generator_schema_migration_unit.jl",
-    "vasp_paw_spn_unit.jl",
-    "wannierization_frozen_initializer_unit.jl",
-    "wannierization_standard_export_unit.jl",
-    "checkpoint_definition_unit.jl",
-    "wannier_operator_profiles_unit.jl",
-    "tb_symmetry_qualification_unit.jl",
-    "tb_status_contract_unit.jl",
-    "photon_drag_blas_unit.jl",
-    "frequency_contraction_prototype_unit.jl",
-    "response_exact_optimization_unit.jl",
-    "generalized_derivative_gemm_unit.jl",
-    "wannierization_thread_determinism_unit.jl",
-    "wannierization_fresh_process_unit.jl",
-    "vasp_paw_thread_determinism_unit.jl",
-    "qe_paw_coefficient_sewing_thread_determinism_unit.jl",
-    "qe_paw_matrix_elements_thread_determinism_unit.jl",
-    "wannier_hamiltonian_operator_thread_determinism_unit.jl",
-    "augmentation_aware_sewing_thread_determinism_unit.jl",
-    "star_covariant_paw_gauge_thread_determinism_unit.jl",
-)
-
-# Preserve the pre-sharding ordered baseline independently of the new automatic
-# Band regression. The authoritative Fast list/digest also fixes its exact order.
-count(==("automatic_band_path_unit.jl"), CITestPlan.FAST_TEST_FILES) == 1 ||
-    error("Fast test plan must include the automatic Band regression exactly once.")
-count(==("optical_momentum_overlap_unit.jl"), CITestPlan.FAST_TEST_FILES) == 1 ||
-    error("Fast test plan must include the optical overlap regression exactly once.")
-
-(
-    "response_integration_unit.jl",
-    "ordinary_calculation_policy_unit.jl",
-    "ordinary_io_call_boundary_unit.jl",
-    "nonorthogonal_localized_unit.jl",
-    "nonorthogonal_io_runtime_unit.jl",
-    "nonorthogonal_spin_convention_unit.jl",
-    "nonorthogonal_spin_charge_unit.jl",
-    "native_model_inputs_unit.jl",
-    "preparation_storage_unit.jl",
-    "second_harmonic_unit.jl",
-    "linear_orbital_response_unit.jl",
-    "subspace_geometry_completion_unit.jl",
-    "linear_orbital_runtime_unit.jl",
-    PRE_SHARD_FAST_TEST_FILES...,
-) == filter(
-    name -> !(
-        name in (
-            "eskernel_unit.jl",
-            "hdf5_attribute_backend_unit.jl",
-            "numerics_unit.jl",
-            "third_order_unit.jl",
-            "third_order_runtime_unit.jl",
-            "automatic_band_path_unit.jl",
-            "paired_photon_momentum_unit.jl",
-            "optical_momentum_overlap_unit.jl",
-            CITestPlan.SCIENTIFIC_REPAIR_FAST_TEST_FILES...,
-        )
-    ),
-    CITestPlan.FAST_TEST_FILES,
-) || error(
-    "Fast test plan must retain the frozen inventory and add SHG and bounded preparation contracts.",
-)
-(
-    "wannierization_restart_input_definition_unit.jl" in CITestPlan.FULL_ONLY_TEST_FILES &&
-    "ordinary_posthoc_tb_qualification_unit.jl" in CITestPlan.FULL_ONLY_TEST_FILES &&
-    "disk_bounded_gauge_unit.jl" in CITestPlan.FULL_ONLY_TEST_FILES &&
-    "parallelogram_region_unit.jl" in CITestPlan.FULL_ONLY_TEST_FILES &&
-    "parallelepiped_region_unit.jl" in CITestPlan.FULL_ONLY_TEST_FILES &&
-    filter(
-        name -> !(
-            name in (
-                "wannierization_restart_input_definition_unit.jl",
-                "native_model_symmetry_unit.jl",
-                "native_model_responses_unit.jl",
-                "native_model_region_unit.jl",
-                "parallelogram_region_unit.jl",
-                "parallelepiped_region_unit.jl",
-                "finite_domain_runtime_unit.jl",
-                "ordinary_posthoc_tb_qualification_unit.jl",
-                "disk_bounded_gauge_unit.jl",
-                "fermi_vector_contract_unit.jl",
-                "linear_orbital_parallel_unit.jl",
-                "third_order_parallel_unit.jl",
-                "operator_task_selection_unit.jl",
-            )
-        ),
-        CITestPlan.FULL_ONLY_TEST_FILES,
-    ) == PRE_SHARD_FULL_ONLY_TEST_FILES
-) || error(
-    "Full-only test plan must preserve the frozen inventory and add vector response, parallel response, operator-task, ordinary post-hoc, and disk-bounded gauge contracts.",
-)
-
 if RUN_FAST_TESTS
-    foreach(include_test_file, CITestPlan.FAST_TEST_FILES)
-    foreach(include_test_file, CITestPlan.CI_CONTRACT_TEST_FILES)
-
-    @testset "fast readiness gates" begin
-        @test format_succeeds()
-        entries = [(script, script_cmd(script)) for script in FAST_READINESS_SCRIPTS]
-        output_root = get(ENV, "WANNIERNLQG_TEST_OUTPUT_ROOT", "")
-        isempty(output_root) && (output_root = mktempdir())
-        records =
-            ReadinessGateRunner.run_readiness_gates(entries; jobs = READINESS_JOBS, output_root)
-        for record in records
-            if record.exit_code != 0
-                println("[gate:failure-log] name=$(record.name) log=$(record.log_path)")
-                print(read(record.log_path, String))
-                flush(stdout)
-            end
-            @testset "$(record.name)" begin
-                @test record.exit_code == 0
-            end
-        end
+    if TEST_SELECTION.shard === nothing
+        foreach(include_test_file, CITestPlan.FAST_TEST_FILES)
+        foreach(include_test_file, CITestPlan.CI_CONTRACT_TEST_FILES)
+        run_fast_readiness_gates()
+    elseif TEST_SELECTION.shard == CITestPlan.FAST_READINESS_SHARD
+        foreach(include_test_file, CITestPlan.CI_CONTRACT_TEST_FILES)
+        run_fast_readiness_gates()
+    else
+        foreach(include_test_file, CITestPlan.fast_shard_files(something(TEST_SELECTION.shard)))
     end
 end
 

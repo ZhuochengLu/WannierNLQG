@@ -337,3 +337,328 @@ end
     )
     @test_throws ArgumentError compute_remaining!(ws, model)
 end
+
+@testset "Phase 1.5 nonorthogonal rebind, layout validation, Mixed/Direct isolation, 2nd-order guard, and unmirrored curvature" begin
+    base_no = localized_dirac_plane(; moving = true)
+    centers = Float64[0.10 0.45; 0.20 0.35; 0.05 0.15]
+    model_a = NonorthogonalLocalizedModel(
+        lattice = base_no.lattice,
+        r_vectors = copy(base_no.r_vectors),
+        hamiltonian_r = copy(base_no.hamiltonian_r),
+        overlap_r = copy(base_no.overlap_r),
+        position_r = copy(base_no.position_r),
+        orbital_centers_cartesian = copy(centers),
+    )
+    h_b = copy(model_a.hamiltonian_r) .* 1.4
+    r0_idx = findfirst(j -> all(iszero, view(model_a.r_vectors, :, j)), 1:model_a.num_r_vectors)
+    h_b[:, :, r0_idx] .+= ComplexF64[0.35 0.12im; -0.12im -0.20]
+    model_b = NonorthogonalLocalizedModel(
+        lattice = model_a.lattice,
+        r_vectors = copy(model_a.r_vectors),
+        hamiltonian_r = h_b,
+        overlap_r = copy(model_a.overlap_r),
+        position_r = copy(model_a.position_r),
+        orbital_centers_cartesian = copy(centers),
+    )
+    k1 = [0.125, 0.25, 0.0]
+    k2 = [0.375, 0.125, 0.0]
+    dk = KPointOffset((1, 0, 0), 8)
+    k_off = k1 .+ [0.125, 0.0, 0.0]
+
+    # P0-02: Nonorthogonal rebind A -> B at same k (center & offset slots, Conv I & II)
+    for conv in (WannierNLQG.Core.CONVENTION_I, WannierNLQG.Core.CONVENTION_II)
+        req = MatrixElementRequest(
+            HAMILTONIAN_DERIVATIVES,
+            BERRY_CONNECTION,
+            WANNIER_CURVATURE,
+            INTERNAL_CONNECTION_DERIVATIVES;
+            denominator_regularization = 1e-3,
+        )
+        plan = compile_matrix_plan(
+            req;
+            source_gauge_required = false,
+            wannier_center_convention = conv,
+        )
+        ws = MatrixElementWorkspace(model_a, plan)
+        compute_kpoint!(ws, model_a, k1)
+        e_a = copy(ws.data.spectrum.energies)
+
+        prepare_real_space!(ws, model_b)
+        @test ws.data.computed_mask == UInt64(0)
+        compute_kpoint!(ws, model_b, k1)
+        ws_fresh_b = MatrixElementWorkspace(model_b, plan)
+        compute_kpoint!(ws_fresh_b, model_b, k1)
+        @test ws.data.spectrum.energies != e_a
+        @test ws.data.spectrum.energies == ws_fresh_b.data.spectrum.energies
+        @test ws.data.berry_connection ≈ ws_fresh_b.data.berry_connection atol = 1e-13
+        @test ws.data.hamiltonian_curvature ≈ ws_fresh_b.data.hamiltonian_curvature atol = 1e-13
+
+        # Multi-offset batch slot A(k_off) -> B(k_off)
+        batch = KPointBatchWorkspace(model_a, plan, [KPointOffset(), dk])
+        slot = matrix_data!(batch, dk)
+        compute_kpoint!(slot, batch.matrix_elements, model_a, k_off)
+        e_off_a = copy(slot.spectrum.energies)
+        prepare_real_space!(batch.matrix_elements, model_b)
+        compute_kpoint!(slot, batch.matrix_elements, model_b, k_off)
+        ws_off_b = MatrixElementWorkspace(model_b, plan)
+        compute_kpoint!(ws_off_b, model_b, k_off)
+        @test slot.spectrum.energies != e_off_a
+        @test slot.spectrum.energies == ws_off_b.data.spectrum.energies
+        @test slot.berry_connection ≈ ws_off_b.data.berry_connection atol = 1e-13
+    end
+
+    # P0-03: Incompatible nonorthogonal rebinds throw before mutating state
+    req_d = MatrixElementRequest(HAMILTONIAN_DERIVATIVES; denominator_regularization = 1e-3)
+    plan_d = compile_matrix_plan(req_d; source_gauge_required = false)
+    ws_spinless = MatrixElementWorkspace(model_a, plan_d)
+    compute_kpoint!(ws_spinless, model_a, k1)
+    saved_bind = ws_spinless.preparation_binding
+    saved_e = copy(ws_spinless.data.spectrum.energies)
+
+    # Incompatible spin_representation (:spinless -> :collinear)
+    h_col = zeros(ComplexF64, 2, 2, model_a.num_r_vectors)
+    s_col = zeros(ComplexF64, 2, 2, model_a.num_r_vectors)
+    r_col = zeros(ComplexF64, 2, 2, 3, model_a.num_r_vectors)
+    for r in 1:model_a.num_r_vectors
+        h_col[1, 1, r] = model_a.hamiltonian_r[1, 1, r]
+        h_col[2, 2, r] = model_a.hamiltonian_r[2, 2, r]
+        s_col[1, 1, r] = model_a.overlap_r[1, 1, r]
+        s_col[2, 2, r] = model_a.overlap_r[1, 1, r]
+        for a in 1:3
+            r_col[1, 1, a, r] = model_a.position_r[1, 1, a, r]
+            r_col[2, 2, a, r] = model_a.position_r[1, 1, a, r]
+        end
+    end
+    model_col = NonorthogonalLocalizedModel(
+        lattice = model_a.lattice,
+        r_vectors = copy(model_a.r_vectors),
+        hamiltonian_r = h_col,
+        overlap_r = s_col,
+        position_r = r_col,
+        spin_representation = :collinear,
+        spin_ordering = :blocked,
+    )
+    @test_throws ArgumentError prepare_real_space!(ws_spinless, model_col)
+    @test ws_spinless.prepared && ws_spinless.preparation_binding == saved_bind
+
+    # Incompatible position_r presence (has_pos=true -> has_pos=false)
+    model_nopos = NonorthogonalLocalizedModel(
+        lattice = model_a.lattice,
+        r_vectors = copy(model_a.r_vectors),
+        hamiltonian_r = copy(model_a.hamiltonian_r),
+        overlap_r = copy(model_a.overlap_r),
+        position_r = nothing,
+    )
+    @test_throws ArgumentError prepare_real_space!(ws_spinless, model_nopos)
+    @test ws_spinless.prepared && ws_spinless.preparation_binding == saved_bind
+    compute_kpoint!(ws_spinless, model_a, k1)
+    @test ws_spinless.data.spectrum.energies == saved_e
+
+    # P0-04: Direct(k1) -> Mixed(k2) -> Direct(k1) isolation (Conv I & II + mid-extraction error)
+    for conv in (WannierNLQG.Core.CONVENTION_I, WannierNLQG.Core.CONVENTION_II)
+        req_m = MatrixElementRequest(
+            HAMILTONIAN_DERIVATIVES,
+            BERRY_CONNECTION,
+            WANNIER_CURVATURE;
+            denominator_regularization = 1e-3,
+        )
+        plan_m = compile_matrix_plan(
+            req_m;
+            source_gauge_required = false,
+            wannier_center_convention = conv,
+        )
+        ws_rt = MatrixElementWorkspace(model_a, plan_m)
+        ws_ref = MatrixElementWorkspace(model_a, plan_m)
+        ref1 = compute_kpoint!(ws_ref, model_a, k1)
+        ref_e1 = copy(ref1.spectrum.energies)
+        ref_b1 = copy(ref1.berry_connection)
+        ref_c1 = copy(ref1.hamiltonian_curvature)
+
+        compute_kpoint!(ws_rt, model_a, k1)
+        grid, _ = WannierNLQG.MatrixElements.mixed_fourier_grid(
+            model_a,
+            (8, 8, 1);
+            nkdiv = (2, 2, 1),
+            nkfft = (4, 4, 1),
+        )
+        WannierNLQG.MatrixElements.enable_mixed_fourier!(ws_rt, model_a, grid)
+        try
+            compute_kpoint!(ws_rt, model_a, k2)
+            # Off-grid call errors mid-path; Direct cache must stay invalidated
+            @test_throws ArgumentError compute_kpoint!(ws_rt, model_a, [0.13, 0.27, 0.0])
+        finally
+            WannierNLQG.MatrixElements.disable_mixed_fourier!(ws_rt)
+        end
+        got1 = compute_kpoint!(ws_rt, model_a, k1)
+        @test got1.spectrum.energies == ref_e1
+        @test got1.berry_connection ≈ ref_b1 atol = 1e-13
+        @test got1.hamiltonian_curvature ≈ ref_c1 atol = 1e-13
+    end
+
+    # P1-01: 1st-order vs explicit 2nd-order capability bits, optical_position_vertices guard, Hessian diag
+    req_first = MatrixElementRequest(
+        HAMILTONIAN_DERIVATIVES,
+        BERRY_CONNECTION,
+        WANNIER_CURVATURE;
+        denominator_regularization = 1e-3,
+    )
+    plan_first = compile_matrix_plan(req_first; source_gauge_required = false)
+    ws_first = MatrixElementWorkspace(model_a, plan_first)
+    d_first = compute_kpoint!(ws_first, model_a, k1)
+    @test !WannierNLQG.MatrixElements._has_capability(
+        d_first.computed_mask,
+        INTERNAL_CONNECTION_DERIVATIVES,
+    )
+    @test_throws ArgumentError optical_position_vertices(d_first, 0.02, false)
+    diag_first = nonorthogonal_metric_diagnostics(ws_first; scope = :point)
+    @test diag_first.scalar_geometry.energy_hessian_antisymmetry_ev_angstrom2 === nothing
+    mesh_first = nonorthogonal_metric_diagnostics(ws_first; scope = :workspace).measurements
+    @test !haskey(mesh_first, :energy_hessian_antisymmetry_ev_angstrom2)
+
+    req_second = MatrixElementRequest(
+        HAMILTONIAN_DERIVATIVES,
+        BERRY_CONNECTION,
+        WANNIER_CURVATURE,
+        INTERNAL_CONNECTION_DERIVATIVES;
+        denominator_regularization = 1e-3,
+    )
+    plan_second = compile_matrix_plan(req_second; source_gauge_required = false)
+    ws_second = MatrixElementWorkspace(model_a, plan_second)
+    d_second = compute_kpoint!(ws_second, model_a, k1)
+    @test WannierNLQG.MatrixElements._has_capability(
+        d_second.computed_mask,
+        INTERNAL_CONNECTION_DERIVATIVES,
+    )
+    v_second = optical_position_vertices(d_second, 0.02, false)
+    @test all(isfinite, v_second[3]) && maximum(abs, v_second[3]) > 0
+    diag_second = nonorthogonal_metric_diagnostics(ws_second; scope = :point)
+    @test diag_second.scalar_geometry.energy_hessian_antisymmetry_ev_angstrom2 isa Float64
+
+    # P2-01: Independent non-mirrored (a, b) vs (b, a) ambient curvature antisymmetry verification
+    mats = nonorthogonal_operator_matrices(model_a, k1; convention = WannierNLQG.Core.CONVENTION_II)
+    S_mat = Matrix(Hermitian(mats.overlap, :U))
+    beta_ref =
+        [S_mat \ (mats.position[:, :, a] .+ im .* mats.overlap_derivatives[:, :, a]) for a in 1:3]
+    dbeta_ref = [
+        S_mat \ (
+            (
+                mats.position_derivatives[:, :, a, b] .+
+                im .* mats.overlap_second_derivatives[:, :, a, b]
+            ) .- mats.overlap_derivatives[:, :, b] * beta_ref[a]
+        ) for a in 1:3, b in 1:3
+    ]
+    c_vecs = d_first.spectrum.eigenvectors
+    curv_ws = WannierNLQG.MatrixElements._nonorthogonal_ambient_curvature(mats, c_vecs)
+    for a in 1:3, b in 1:3
+        omega_ab_lower =
+            S_mat * (
+                dbeta_ref[b, a] - dbeta_ref[a, b] -
+                im * (beta_ref[a] * beta_ref[b] - beta_ref[b] * beta_ref[a])
+            )
+        omega_ba_lower =
+            S_mat * (
+                dbeta_ref[a, b] - dbeta_ref[b, a] -
+                im * (beta_ref[b] * beta_ref[a] - beta_ref[a] * beta_ref[b])
+            )
+        omega_ab = c_vecs' * omega_ab_lower * c_vecs
+        omega_ba = c_vecs' * omega_ba_lower * c_vecs
+        @test maximum(abs, omega_ab .+ omega_ba) <= 1e-13
+        @test maximum(abs, omega_ab .- curv_ws.band[:, :, a, b]) <= 1e-13
+    end
+
+    # Commit 1.5c:
+    # 1. Invalid kpoint in compute_spectrum! must throw before prepare_real_space! switches binding
+    ws_invalid_k = MatrixElementWorkspace(model_a, plan_first)
+    compute_kpoint!(ws_invalid_k, model_a, k1)
+    saved_no_binding = ws_invalid_k.preparation_binding
+    saved_no_spec_binding = ws_invalid_k.data.spectrum_binding
+    saved_no_energies = copy(ws_invalid_k.data.spectrum.energies)
+    @test_throws ArgumentError compute_spectrum!(ws_invalid_k, model_b, [NaN, 0.0, 0.0])
+    @test_throws ArgumentError compute_spectrum!(ws_invalid_k, model_b, [0.1, 0.2, 0.3, 0.4])
+    # Commit 1.5d (§3.4 P0-03): compute_checked_spectrum! & _nonorthogonal_direct_operators! also reject invalid k before prepare_real_space!
+    @test_throws ArgumentError WannierNLQG.MatrixElements.compute_checked_spectrum!(
+        ws_invalid_k,
+        model_b,
+        [NaN, 0.0, 0.0];
+        hermiticity_tolerance = 1e-6,
+    )
+    @test_throws ArgumentError WannierNLQG.MatrixElements.compute_checked_spectrum!(
+        ws_invalid_k,
+        model_b,
+        [0.1, 0.2, 0.3, 0.4];
+        hermiticity_tolerance = 1e-6,
+    )
+    @test_throws ArgumentError WannierNLQG.MatrixElements._nonorthogonal_direct_operators!(
+        ws_invalid_k,
+        model_b,
+        [NaN, 0.0, 0.0];
+        full = false,
+    )
+    @test_throws ArgumentError WannierNLQG.MatrixElements._nonorthogonal_direct_operators!(
+        ws_invalid_k,
+        model_b,
+        [0.1, 0.2, 0.3, 0.4];
+        full = true,
+    )
+    @test ws_invalid_k.preparation_binding == saved_no_binding
+    @test ws_invalid_k.data.spectrum_binding == saved_no_spec_binding
+    @test ws_invalid_k.data.spectrum.energies == saved_no_energies
+
+    # 2. Direct(off-grid k) -> enable_mixed_fourier! -> compute_spectrum!(off-grid k) must reject off-grid k
+    k_offgrid = [0.13, 0.27, 0.0]
+    ws_backend = MatrixElementWorkspace(model_a, plan_first)
+    compute_spectrum!(ws_backend, model_a, k_offgrid)
+    grid_b, _ = WannierNLQG.MatrixElements.mixed_fourier_grid(
+        model_a,
+        (8, 8, 1);
+        nkdiv = (2, 2, 1),
+        nkfft = (4, 4, 1),
+    )
+    WannierNLQG.MatrixElements.enable_mixed_fourier!(ws_backend, model_a, grid_b)
+    try
+        @test_throws ErrorException compute_remaining!(ws_backend, model_a)
+        @test_throws ArgumentError compute_spectrum!(ws_backend, model_a, k_offgrid)
+    finally
+        WannierNLQG.MatrixElements.disable_mixed_fourier!(ws_backend)
+    end
+
+    # 3. Direct 2nd-order consumers (SHG one-band & shift current) reject 1st-order slot;
+    #    ICD-only plan without BERRY/GAUGE & compute_kpoint! eta=0 override are rejected by optical_position_vertices.
+    shg_out = zeros(ComplexF64, 1, 1, 7, 2)
+    @test_throws ArgumentError WannierNLQG.Responses.second_harmonic_one_band!(
+        shg_out,
+        d_first,
+        [0.5],
+        [(1, 1, 1)],
+        nothing;
+        fermi_energy = d_first.spectrum.energies[1],
+        temperature = 300.0,
+        low_frequency_broadening = 0.05,
+        gaussian = true,
+        eta = 1e-3,
+        degeneracy_threshold = 1e-4,
+    )
+    sc_kernel = zeros(ComplexF64, 1, 1, 3, 3, 3)
+    sc_gen_buf = zeros(ComplexF64, model_a.num_orbitals, model_a.num_orbitals, 3, 3)
+    @test_throws ArgumentError WannierNLQG.Responses.compute_conventional_shift_current_kernel!(
+        sc_kernel,
+        sc_gen_buf,
+        d_first,
+        Int64(1),
+        Int64(model_a.num_orbitals),
+        Int64(model_a.num_orbitals),
+        Int64(3),
+    )
+
+    plan_icd_only = compile_matrix_plan(
+        MatrixElementRequest(INTERNAL_CONNECTION_DERIVATIVES; denominator_regularization = 1e-3);
+        source_gauge_required = false,
+    )
+    ws_icd_only = MatrixElementWorkspace(model_a, plan_icd_only)
+    d_icd_only = compute_kpoint!(ws_icd_only, model_a, k1)
+    @test_throws ArgumentError optical_position_vertices(d_icd_only, 0.02, false)
+
+    ws_zero_eta = MatrixElementWorkspace(model_a, plan_second)
+    d_zero_eta = compute_kpoint!(ws_zero_eta, model_a, k1; denominator_regularization = 0.0)
+    @test_throws ArgumentError optical_position_vertices(d_zero_eta, 0.02, false)
+end

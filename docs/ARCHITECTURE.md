@@ -2,6 +2,51 @@
 
 MatrixElements imports the private Core.ESKernel DenseSpectra, FFTBuffers and WorkspacePlanning for given-operator spectra, bound local FFT execution and checked cold buffer bytes. WN retains physical selections, spin/gauge policy, packing/traversal, thresholds and execution state.
 
+## Independent packages
+
+`lib/WannierNLQGBase` owns `Core`, `IO`, `SymmetryFoundation`, `WannierProjection`
+and `WannierContracts`. Its required dependencies are standard libraries only.
+`WannierNLQGBaseFFTWExt` supplies plan-local FFTW construction when FFTW is loaded.
+`WannierNLQGBaseOperatorBundleExt` owns the single schema-3.0 mathematical model
+writer/reader using HDF5 and JSON3, without MPI. Preloaded callers dispatch directly
+to typed IO extension methods; first-use lazy activation alone bridges world age.
+The full facade registers the structural-symmetry extension host at module load
+and initialization. Schema-3.0 packed operator bundles are served directly by
+`WannierNLQGBaseOperatorBundleExt`.
+
+`lib/WannierNLQGWannier` owns the eight fast-engine implementation files and depends
+only on `WannierNLQGBase`, LinearAlgebra, HDF5, JSON3 and PrecompileTools. Shared
+terminal states have identical type identity through `WannierContracts`.
+Standalone performance construction writes the same mathematical model and summary
+without loading the response/runtime branch, FFTW or MPI. Qualification requires an
+explicit checkpoint writer; the full facade injects its existing accepted-state
+checkpoint adapter. The default construction solver remains unchanged.
+
+`lib/WannierNLQGResponses` owns `MatrixElements`, `Responses` and pure response
+`Runtime`. It imports only Base from the diamond and has no Wannier, PAW, structural
+backend, HDF5 or JSON3 dependency. Packed model IO activates the Base extension lazily.
+It re-exports the same grouped response API as the top-level package.
+
+The complete four-layer diamond is:
+
+```text
+                 WannierNLQG (Layer 4 compatibility facade)
+                    /                         \
+  WannierNLQGWannier (Layer 2W)    WannierNLQGResponses (Layer 2R)
+                    \                         /
+                      WannierNLQGBase (Layer 1)
+```
+
+The facade retains all nine module bindings. `Core`, `IO`, `SymmetryFoundation`
+and `WannierProjection` alias Base-owned modules; `MatrixElements` and `Responses`
+alias the response package. `src/Runtime/WorkflowRuntime.jl` re-exports the response
+Runtime bindings and owns only workflow-input glue and the CLI. Its specialized
+workflow methods extend response-owned generic functions on facade-owned types.
+The facade registers workflow parser/template callbacks and producer identity at
+module load and initialization. Standalone response workflow requests fail closed.
+Loading the root does not load WannierNLQGWannier, HDF5, JSON3, EzXML, Spglib or
+Brillouin. The branches share Base and have no upward or cyclic package edge.
+
 ## Dependency direction
 
 ```text
@@ -22,7 +67,7 @@ WannierNLQG facade ──> Runtime ──> Responses ──> MatrixElements ─�
   SymmetryFoundation -> IO (declared-input digest integration only)
   WannierProjection -> Core (ordinary-construction parameter contract)
   Runtime -> SymmetryFoundation (response symmetry and structural band-path ports)
-  Runtime -> Wannierization + Symmetrization (cold text configuration and explicit public run)
+  WorkflowRuntime -> Wannierization + Symmetrization (cold text configuration and explicit public run)
   Runtime -> WannierProjection (WIN atom order for direct magnetic moments)
 
 WannierNLQGSymmetryFoundationExt -> SymmetryFoundation + Core + IO
@@ -51,8 +96,7 @@ conversion in `SymmetryFoundation`. Native crystal standardization remains in
 the existing lazy extension bridge. The base module does not import Spglib.
 It also defers Brillouin to a requested structural band path through Julia's
 normal package resolver. The loaded module is passed through the existing
-world-age bridge; fixed-grid response sampling does not activate it. See
-[dependency readiness](DEPENDENCY_READINESS.md) for validation and cache reuse.
+world-age bridge; fixed-grid response sampling does not activate it.
 
 ### Project extension triggers versus source dependencies
 
@@ -61,7 +105,6 @@ dependency declarations:
 
 | Extension | Project extension triggers | Additional direct source dependencies |
 |---|---|---|
-| `WannierNLQGOperatorBundleExt` | `MPI`, `HDF5`, `JSON3` | `Dates`, `SHA`, `WannierNLQG`, `Core`, `IO` |
 | `WannierNLQGSymmetryFoundationExt` | `Spglib`, `HDF5`, `JSON3` | `Dates`, `LinearAlgebra`, `Printf`, `SHA`, `PrecompileTools`, `WannierNLQG`, `Core`, `IO`, `SymmetryFoundation` |
 | `WannierNLQGSymmetrizationExt` | `HDF5`, `JSON3`, `EzXML` | `Dates`, `EzXML`, `LinearAlgebra`, `Printf`, `SHA`, `WannierNLQG`, `Core`, `IO`, `MatrixElements`, `Symmetrization`, `SymmetryFoundation`, `WannierProjection` |
 | `WannierNLQGWannierizationExt` | `MPI`, `HDF5`, `JSON3`, `EzXML` | `Dates`, `FFTW`, `LinearAlgebra`, `MPI`, `Printf`, `Random`, `SHA`, `WannierNLQG`, `Core`, `IO`, `MatrixElements`, `SymmetryFoundation`, `WannierProjection`, `Wannierization` |
@@ -252,7 +295,7 @@ representation construction, and pure real-space symmetry kernels. It has no
 dependency on either expert workflow.
 
 ```text
-src/SymmetryFoundation/
+lib/WannierNLQGBase/src/SymmetryFoundation/
 ├── SymmetryFoundation.jl
 ├── SymmetryDetectionContracts.jl
 ├── SymmetryModels.jl
@@ -311,7 +354,7 @@ materialization, and symmetry-plan construction. It depends on
 `SymmetryFoundation`, never on either expert workflow.
 
 ```text
-src/WannierProjection/
+lib/WannierNLQGBase/src/WannierProjection/
 ├── WannierProjection.jl
 ├── ProjectionModels.jl
 ├── WannierInputParsingHelpers.jl
@@ -339,25 +382,17 @@ src/Symmetrization/
 ext/WannierNLQGSymmetrizationExt/
 ├── WannierNLQGSymmetrizationExt.jl
 ├── MagneticMomentReaders.jl
+├── ResponseQualificationKernels.jl
 ├── ResponseSymmetryArtifactWriter.jl
 ├── ResponseSymmetryQualification.jl
+├── SymmetrizationExtFirstUsePrecompile.jl
 ├── WannierCenterGeometry.jl
 ├── WannierMeshScreening.jl
 └── components/
-    ├── ValidationComponent.jl
-    ├── SewingComponent.jl
-    ├── ProjectionComponent.jl
-    ├── PersistenceComponent.jl
-    ├── WorkflowComponent.jl
     ├── validation/OperatorWorkflowValidation.jl
-    ├── validation/GaugeAwareValidation.jl
-    ├── sewing/GaugeAwareSewing.jl
     ├── projection/OperatorProjection.jl
-    ├── projection/GaugeAwareProjection.jl
     ├── persistence/OperatorPersistence.jl
-    ├── persistence/GaugeAwarePersistence.jl
-    ├── workflow/OperatorWorkflow.jl
-    └── workflow/GaugeAwareWorkflow.jl
+    └── workflow/OperatorWorkflow.jl
 ```
 
 Magnetic readers reuse the qualified parser integration API from
@@ -522,6 +557,7 @@ ext/WannierNLQGWannierizationExt/
 │   ├── ProjectionSearch.jl
 │   ├── PAWMatrixElements.jl
 │   ├── SolverCheckpoint.jl
+│   ├── FastWannierEngine.jl
 │   ├── OperatorExport.jl
 │   └── WorkflowOrchestration.jl
 ├── support/
@@ -531,19 +567,6 @@ ext/WannierNLQGWannierizationExt/
 │   ├── BackendPorts.jl
 │   ├── ResultHelpers.jl
 │   └── GaugeFrameProvenance.jl
-├── solver/LinearAlgebra.jl
-├── solver/SymmetryFrames.jl
-├── solver/Initialization.jl
-├── solver/Localization.jl
-├── solver/Optimizer.jl
-├── solver/RestartContract.jl
-├── solver/RestartWorkflow.jl
-├── solver/SolverPreparation.jl
-├── solver/SolverInitialization.jl
-├── solver/SolverProposal.jl
-├── solver/SolverAcceptance.jl
-├── solver/SolverTermination.jl
-├── solver/SolverIteration.jl
 ├── WannierizationConfigValidation.jl
 ├── QuantumEspressoWavefunctions.jl
 ├── BandRepresentationBuilder.jl
@@ -555,16 +578,9 @@ ext/WannierNLQGWannierizationExt/
 ├── OperatorProfileAssembly.jl
 ├── FullUIUWannierDerivativeOperators.jl
 ├── FullUIUDerivativeOperatorBundle.jl
-├── hdf5/FixedSubspace.jl
-├── hdf5/CheckpointDigests.jl
+├── hdf5/TerminalSnapshotHelpers.jl
 ├── hdf5/Writer.jl
-├── hdf5/LegacyMigration.jl
 ├── hdf5/Reader.jl
-├── star_gauge/FrameContract.jl
-├── star_gauge/StarTransport.jl
-├── star_gauge/PartitionReynolds.jl
-├── star_gauge/Persistence.jl
-├── star_gauge/ConstructionWorkflow.jl
 ├── TightBindingConstruction.jl
 └── WannierizationWorkflow.jl
 ```
@@ -572,7 +588,7 @@ ext/WannierNLQGWannierizationExt/
 The component roots are real nested Julia modules. `WannierizationInternalSupport`
 owns atomic HDF5 operations, shared linear algebra, representation/window helpers,
 the digest-bound gauge-frame provenance contract, backend ports, and result
-reconstruction. The five domain modules have the exact dependency DAG below.
+reconstruction. The six domain modules have the exact dependency DAG below.
 `WorkflowOrchestration` depends on every domain module except the independent
 `ProjectionSearch` entrypoint.
 
@@ -581,9 +597,10 @@ reconstruction. The five domain modules have the exact dependency DAG below.
 | `RepresentationPreparation` | `WannierizationInternalSupport` |
 | `ProjectionSearch` | `WannierizationInternalSupport`, `RepresentationPreparation` |
 | `PAWMatrixElements` | `WannierizationInternalSupport`, `RepresentationPreparation` |
-| `SolverCheckpoint` | `WannierizationInternalSupport`, `RepresentationPreparation`, `PAWMatrixElements` |
+| `SolverCheckpoint` | `WannierizationInternalSupport`, `PAWMatrixElements` |
+| `FastWannierEngine` | `RepresentationPreparation`, `SolverCheckpoint` |
 | `OperatorExport` | `WannierizationInternalSupport`, `RepresentationPreparation`, `PAWMatrixElements`, `SolverCheckpoint` |
-| `WorkflowOrchestration` | `WannierizationInternalSupport`, `RepresentationPreparation`, `PAWMatrixElements`, `SolverCheckpoint`, `OperatorExport` |
+| `WorkflowOrchestration` | `WannierizationInternalSupport`, `RepresentationPreparation`, `PAWMatrixElements`, `SolverCheckpoint`, `FastWannierEngine`, `OperatorExport` |
 
 ```text
 WannierizationInternalSupport
@@ -675,14 +692,12 @@ covariance checks. `SewingMatrixAlignment.jl` is validation-only and cannot be
 called as a solver retraction or fallback. Shared SU(2)/time-reversal actions
 live in `SymmetryFoundation/SpinSymmetryActions.jl`, so both modules consume the
 same improper-rotation and antiunitary convention.
-The split `solver/` implementation keeps `z_mix_ratio` and `u_mix_ratio` independent and
-uses a full-BZ MV gradient projected through star pullback and magnetic
-little-group tangents, followed by rank-gated polar retraction and Armijo search.
-`MVLocalizationEvaluation` also accumulates the centered objective, center
-increment, and spread on that same full mesh before magnetic property
-symmetrization. It deliberately bypasses the legacy IBZ objective shortcut at
-the U boundary because `Arg` branch selection and finite-cutoff star averaging
-do not commute.
+Numerical disentanglement and localization run through the promoted
+`WannierNLQGWannier` engine (`lib/WannierNLQGWannier/`), bridged by
+`components/FastWannierEngine.jl`, using star-projected SMV disentanglement and
+Fletcher-Reeves MV localization with magnetic Type-I--IV frame covariance.
+Terminal accepted states are persisted through `hdf5/TerminalSnapshotHelpers.jl`,
+`hdf5/Writer.jl`, and `hdf5/Reader.jl` for downstream TB export and inspection.
 Frozen bands constrain only the Z subspace; U updates never freeze target-space
 Wannier orbitals and never apply continuous commutant alignment.
 The SymmetryFoundation extension's `BandRepresentationPersistence.jl` is the
@@ -903,7 +918,7 @@ nominal band pairs.
 
 ### Shared interpolation cache
 
-`src/MatrixElements/Interpolated/SharedInterpolationCache.jl` owns a bounded,
+`lib/WannierNLQGResponses/src/MatrixElements/Interpolated/SharedInterpolationCache.jl` owns a bounded,
 run-scoped cache for raw Fourier matrices and compatible eigensystems. Its
 qualified internal entrypoints are `SharedInterpolationCache`,
 `begin_shared_interpolation!`, `with_shared_interpolation`, and
@@ -914,8 +929,8 @@ shared through this cache. Cache hits must reproduce the uncached data exactly.
 
 ### Runtime
 
-The TOML frontend is documented in docs/TEXT_INPUT.md. src/IO/TaskInputFiles.jl owns
-input byte binding and TOML/record serialization. src/Runtime/TaskInput.jl owns
+The TOML frontend is documented in docs/TEXT_INPUT.md. lib/WannierNLQGBase/src/IO/TaskInputFiles.jl owns
+input byte binding and TOML/record serialization. lib/WannierNLQGResponses/src/Runtime/TaskInput.jl owns
 strict mapping, parse-boundary provenance and resolution through the existing
 TaskConfig, task registry and numerical resolver. scripts/wanniernlqg.jl is the
 Julia user entrypoint; the Python development runner retains its separate role.
@@ -1090,7 +1105,7 @@ shared sampling scheduler, Fourier planner and deterministic MPI lanes.
 
 ### Bounded preparation execution (candidate)
 
-`src/IO/PreparationStorage.jl` implements private, checksum-validated disk vectors and bounded source access. It uses Julia Serialization for process-version-bound workspaces; these files are not a public scientific storage format.
+`lib/WannierNLQGBase/src/IO/PreparationStorage.jl` implements private, checksum-validated disk vectors and bounded source access. It uses Julia Serialization for process-version-bound workspaces; these files are not a public scientific storage format.
 
 `ext/WannierNLQGWannierizationExt/star_gauge/PreparationExecution.jl` selects dense-oracle or streaming execution, bounds the star launch frontier, owns restart contracts, and reduces diagnostics in canonical order.
 
@@ -1309,12 +1324,9 @@ engine, cache, runtime policy to Responses, or alternate scheduler.
 
 The non-exported MatrixElements integration tuple explicitly declares the existing active-velocity workspace, admission predicate, derivative producer, one-way and paired insertion producers, and complete spectral-subspace partition reader used across Responses and Runtime. Each keeps its own physical contract: worker-private scratch, complete intermediate bands, current-call endpoint reuse, and independent ordered overlaps. Adding an implementation reader requires a named integration contract; the structural checker remains authoritative.
 
-Current W1.4 restart input boundaries are implemented in
-`ext/WannierNLQGWannierizationExt/solver/WannierizationRestartInputDefinitions.jl`
-and `ext/WannierNLQGWannierizationExt/hdf5/WannierizationRestartInputIO.jl`.
-They preserve complete input values separately from accepted output state and
-keep raw historical states explicitly unavailable for continuation when their
-original inputs were not recorded.
+Terminal HDF5 snapshots are persisted via `ext/WannierNLQGWannierizationExt/hdf5/TerminalSnapshotHelpers.jl`,
+`Writer.jl`, and `Reader.jl` (schema `3.0`). Mid-iteration restart continuation
+is retired (`restart_eligible = "false"`).
 
 ## Text preparation workflow boundary
 
@@ -1368,7 +1380,7 @@ operator values or attribute conversion rules.
 
 ### Optional normalized metric optical vertices
 
-`src/MatrixElements/NonorthogonalOpticalCutoffVertices.jl` owns the optional
+`lib/WannierNLQGResponses/src/MatrixElements/NonorthogonalOpticalCutoffVertices.jl` owns the optional
 local normalized H/S/r source jet for cutoff optical matrix elements.
 `OPTICAL_CUTOFF_VERTICES` allocates it only on request; ordinary metric scalar
 geometry and its expert r_eta/G_Deta interface remain independent. SHG consumes

@@ -1,13 +1,11 @@
-# WannierNLQG v1.2.0 User Guide
+# WannierNLQG v1.3.0 User Guide
 
-Current local software identity: **1.2.0**. This is the public source profile; remote publication is separate.
-
-Version 1.2.0 adds fixed orthogonal point-orbital inputs through `RealSpaceTBInput` and `AnalyticKInput`, finite Cartesian `KRegion` integration, and model-validated periodic response symmetry. See [native model conventions, operators and tutorials](docs/NATIVE_MODELS.md). General k-dependent bases are outside this release; file-based Wannier inputs retain their existing contracts.
+Use [CLI task templates](docs/TEXT_INPUT.md) to explore supported inputs and sampling. The package supports fixed orthogonal point-orbital inputs through `RealSpaceTBInput` and `AnalyticKInput`, finite Cartesian `KRegion` integration, and model-validated periodic response symmetry. See [native model conventions, operators and tutorials](docs/NATIVE_MODELS.md). General k-dependent bases are outside this release; file-based Wannier inputs retain their existing contracts.
 
 
 [Task examples](examples/tasks/) | [Bundle examples](examples/bundles/) | [Architecture](docs/ARCHITECTURE.md) | [Documentation index](docs/README.md)
 
-The response API separates shared model/sampling configuration from independently parameterized tasks. `TaskConfig` owns `model`, `sampling`, `tasks`, `execution`, and `output`. Every `TaskSpec` owns a unique `id`, a registered `quantity` and `method`, and its own `physics`, `numerics`, and `observable`. The 63 registered quantity/method/calculation combinations are listed in section 6.
+The response API separates shared model/sampling configuration from independently parameterized tasks. `TaskConfig` owns `model`, `sampling`, `tasks`, `execution`, and `output`. Every `TaskSpec` owns a unique `id`, a registered `quantity` and `method`, and its own `physics`, `numerics`, and `observable`. The 67 registered quantity/method/calculation combinations are listed in section 6 and the task tables below.
 
 > **Scope of numerical examples.** All maintained examples use repository-owned
 > synthetic inputs. The ordinary presets use 100 by 100 Integral meshes, 200 by
@@ -29,7 +27,10 @@ There is no fixed input filename. Import `WannierNLQG`, build a grouped `TaskCon
 | `ModelInput` | `wannier_center_convention` | `"Convention_II"` by default; `"Convention_I"` selects centered Bloch sums. Disk storage remains Convention II. |
 | `ModelInput` | `real_space_replica_policy`, `wsvec_file`, `mp_grid`, `wigner_seitz_tolerance`, `wigner_seitz_search_size` | Default policy `"auto"`; explicit `"input"` or `"minimum_distance"`. Mapping inputs default to `nothing`, tolerance to `1e-5` angstrom and search size to `3`. Materialized support is reused once; inconsistent lifecycles fail. |
 | `ModelInput` | `spin_enabled`, `spin_file`, `checkpoint_file`, `spin_file_formatted` | Explicit legacy spin input. Defaults: `false`, empty paths, `false`. Do not combine legacy operator inputs with Packed HDF5. |
-| `BZMesh` | `k_mesh`, `spatial_dimension` | Explicit positive 2- or 3-entry mesh for Integral responses; dimension defaults to mesh length. |
+| `NonorthogonalLocalizedInput` | `model`, `source`, `copy_model` | Localized atomic-orbital model input (ABACUS CSR, OpenMX `.scfout`, or Julia construction). `TaskConfig` shares read-only by default (`copy_model=true` opts into an independent copy). See [NONORTHOGONAL_LOCALIZED.md](docs/NONORTHOGONAL_LOCALIZED.md). |
+| `RealSpaceTBInput`, `AnalyticKInput` | `lattice`, `hamiltonian_r` / `hamiltonian`, `orbital_positions`, `operators` | Native Julia point-orbital tight-binding or analytical Hamiltonian inputs. See [NATIVE_MODELS.md](docs/NATIVE_MODELS.md). |
+| `BZMesh` | `k_mesh`, `spatial_dimension` | Explicit positive 1-, 2- or 3-entry mesh for Integral responses; dimension defaults to mesh length. |
+| `KRegion` | `lower`, `upper` (or `origin`, `vector_1`, `vector_2`, `vector_3`), `k_mesh` | Bounded Cartesian box or affine parallelogram/parallelepiped integration domain in inverse angstrom. See [ADAPTIVE_INTEGRATION.md](docs/ADAPTIVE_INTEGRATION.md) and [NATIVE_MODELS.md](docs/NATIVE_MODELS.md). |
 | `KSlice` | `k_mesh`, `spatial_dimension`, `origin`, `vector_1`, `vector_2` | Explicit positive 2-entry mesh and an explicit plane in reciprocal fractional coordinates. Spatial dimension sets Cartesian index limits. |
 | `KPath` | `nodes`, `kpoints_per_segment`, `spatial_dimension` | Task-independent connected reciprocal-space path and segment counts; at least two points per segment. Spatial dimension defaults to `3`. |
 | `ExecutionOptions` | `fourier_backend`, `NKdiv`, `NKFFT` | Backend is required: `"direct"`, `"mixed"`, or `"auto"`. Factors default to `nothing`. |
@@ -51,8 +52,18 @@ Replica preparation occurs after model/operator input and before Fourier plannin
 
 | `physics` type | Explicit physical inputs | Meaning |
 | --- | --- | --- |
-| `OpticalParameters` | `photon_energies`, `fermi_energy`, `temperature` | Photon energy and chemical potential in eV; electronic temperature in K. All three are required. Integral accepts a nonempty energy array; current K-slice requires one energy. |
-| `FiniteQOpticalParameters` | The three optical inputs plus `photon_momentum` | Photon momentum in inverse angstrom, explicit Cartesian momentum for the registered photon-drag responses; zero is an allowed limiting case. |
+| `OpticalParameters` | `photon_energies`, `fermi_energy`, `temperature` | Photon energy and chemical potential in eV; electronic temperature in K. Used by `SC`/`IC`/`SSC`/`ISC`. Integral accepts a nonempty energy array; K-slice requires one energy. |
+| `FiniteQOpticalParameters` | `photon_energies`, `fermi_energy`, `temperature`, `photon_momentum` | Explicit Cartesian photon momentum in inverse angstrom for `PDSC`/`PDIC`; zero is an allowed limiting case. |
+| `SHGParameters` | `photon_energies`, `fermi_energy`, `temperature`, `output`, `response` | Second-harmonic generation susceptibility (`pm/V`) and conductivity (`A/V^2`); total, seven-term, or both. |
+| `LinearTransportParameters` | `fermi_energies`, `temperature`, `relaxation` | DC linear transport (`LT`/`LTK`) with `SeparateRelaxation(gamma_intra_ev, gamma_inter_ev)` in eV. |
+| `LinearOpticalResponseParameters` | `photon_energies`, `fermi_energy`, `temperature`, `relaxation` | Linear optical conductivity and dielectric increment (`LOR`/`LORK`) with `SeparateRelaxation`. |
+| `IntrinsicHallParameters` | `fermi_energies`, `temperature` (`0.0`) | Zero-temperature intrinsic anomalous Hall conductivity (`AHC`/`AHCK`). |
+| `OrbitalMagnetizationParameters` | `fermi_energies`, `temperature`, `input_semantics` | Modern orbital magnetization (`OM`/`OMK`) decomposed into `srocc`, `cmocc`, and `total`. |
+| `BerryMultipoleParameters` | `fermi_energies`, `temperature`, `relaxation_time_fs`, `integral_form` | Berry-curvature dipole (`BCDC`/`BCDCK`) and quadrupole (`BCQC`/`BCQCK`) DC Hall conductivity (`:fermi_surface` or `:fermi_sea`). |
+| `JerkParameters` | `photon_energies`, `fermi_energy`, `temperature` | Third-order ordered jerk current (`JC`/`JCK`). |
+| `THGParameters` | `photon_energies`, `fermi_energy`, `temperature`, `formula` | Third-harmonic generation (`THG`/`THGK`) with `:regrouped`, `:unregrouped`, or `:both`. |
+| `SpinHallParameters` | `fermi_energies`, `temperature`, `broadening_ev`, `input_semantics` | DC spin Hall conductivity (`SHC`/`SHCK`); `broadening_ev >= 0.0` (default `0.0`), `:complete_spin_velocity` or `:defined_finite_model`. |
+| `ACSpinHallParameters` | `photon_energies`, `fermi_energy`, `temperature`, `broadening_ev`, `input_semantics` | AC spin Hall conductivity (`ACSHC`/`ACSHCK`); strictly positive `broadening_ev > 0.0`. |
 | `GeometryParameters` | No optical input; conditional `fermi_energy`, `temperature`, `photon_momentum` | Explicit subspace geometry needs no dummy frequency or broadening. Occupied-band selection requires chemical potential and temperature. Momentum is only accepted for a registered method that consumes it. |
 | `BandParameters` | `fermi_energy` | Explicit reference energy in eV; exported energies are `E_n - E_ref`. |
 
@@ -64,11 +75,13 @@ Physical inputs do not inherit hidden material defaults from another task or fro
 | --- | --- | --- | --- |
 | `Numerics` | `broadening`, `broadening_type` | `0.04`, `"Gaussian"` | Positive spectral width in eV and `"Gaussian"` or `"Lorentzian"` lineshape. |
 | `Numerics` | `transition_window_factor` | `5.0` | Finite screening half-window factor in units of broadening; nonpositive values preserve the existing disabled-screening route. |
-| `Numerics` | `denominator_regularization` | `0.001` | Finite nonnegative interband denominator regularization in eV; SSC requires a positive value. |
-| `Numerics` | `degeneracy_threshold` | `0.002` | Nonnegative energy tolerance in eV; explicit values apply to non-Conventional, spin or photon-drag tasks. Other Conventional tasks reject this control. |
+| `Numerics` | `denominator_regularization` | `0.001` | Finite nonnegative interband denominator regularization in eV; `SSC`/`ISC`/`OM` require a positive value. |
+| `Numerics` | `gap_tolerance` | `1e-10` | Energy-gap tolerance in eV for spectral/spin-Hall/AHC denominators (rejected by `OM`). |
+| `Numerics` | `degeneracy_threshold` | `0.002` | Nonnegative energy tolerance in eV; explicit values apply to non-Conventional, spin or photon-drag tasks. Other Conventional tasks, `AHC`, `JC`, `THG`, and `SHC`/`ACSHC` reject this control. |
+| `Numerics` | `fs_kind`, `eta_fs_ev` | `nothing`, `nothing` | Zero-temperature Fermi-surface smearing kind (`:gaussian` / `:lorentzian`) and positive width in eV for `LT`/`LOR`/`BCDC`/`BCQC`. |
+| `Numerics` | `intermediate_regularization`, `low_frequency_broadening` | task-specific | Intermediate-state regularization and low-frequency width in eV for `SHG`/`THG`. |
 | `Numerics` | `finite_difference_step` | `nothing` | Positive inverse-angstrom step for an applicable derivative/loop method; resolved default is `1e-4` when needed. Supplying it to an inapplicable method fails. |
-| `Numerics` | `band_window_size` | `-1` | Calculation band window, with `-1` denoting all bands. This does not select output bands. |
-| `Numerics` | `band_window_size` | `nothing` | Not an active geometry control: explicit values are rejected; choose output bands/subspaces through the observable. |
+| `Numerics` | `band_window_size` | `-1` (optical) / `nothing` (geometry) | Calculation band window (`-1` = all bands) for supported optical current tasks; rejected on geometry tasks (select bands through `BandSelection` instead). |
 | `Numerics` | `hermiticity_tolerance` | `1e-10` | Nonnegative eV tolerance for `maximum(abs, H(k)-H(k)')` before diagonalization. |
 
 An omitted `numerics` group selects the corresponding numerical defaults, which are expanded in the effective configuration. They are numerical starting points, not convergence recommendations. Methods using finite differences include Projector/Geometric/Wilson methods and conventional BC/QM dipoles, quadrupoles, and Quantum Christoffel Symbol; conventional HCT does not use that step.
@@ -111,10 +124,16 @@ Use `TensorComponent(2,2,2)` inside `KSliceSelection`. Cartesian axes are `1:x`,
 
 | Quantity family | Component order | Meaning |
 | --- | --- | --- |
+| OM, OMK | `(a,)` | Rank-1 Cartesian orbital magnetization vector (`x`, `y`, `z`) |
+| LT, LTK, LOR, LORK, AHC, AHCK | `(a,b)` | Rank-2 Cartesian conductivity / dielectric tensor |
 | BC, QM, IBC, IQM | `(a,b)` | Rank-2 Cartesian geometry |
 | ZIBC, ZIQM | `(a,s)` | Spatial/dipole direction and spin direction |
-| SC, PDSC, Shift Vector, IC, PDIC, QHC | `(a,b,c)` | Current/output direction followed by optical/geometric directions |
+| SC, PDSC, SHG, Shift Vector, IC, PDIC, QHC | `(a,b,c)` | Current/output direction followed by optical/geometric directions |
+| BCDC, BCDCK | `(b,c,a)` | Field-first / current-last rank-3 nonlinear DC Hall tensor `sigma[b,c;a]` |
+| SHC, SHCK, ACSHC, ACSHCK | `(a,b,gamma)` | Spatial axes `a,b in 1..d` and independent spin axis `gamma in 1..3` |
 | ISC, SSC | `(a,s,b,c)` | Current, spin polarization, optical directions |
+| JC, JCK, THG, THGK | `(a,b,c,d)` | Rank-4 third-order current / susceptibility tensor |
+| BCQC, BCQCK | `(b,c,d,a)` | Field-first / current-last rank-4 nonlinear DC Hall tensor |
 | BCD, QMD | `(a,b,c)` | Rank-2 geometry differentiated along `c` |
 | BCQ, QMQ | `(a,b,c,d)` | Rank-2 geometry differentiated along `c,d` |
 | QCS | `(r,l,j)` | Christoffel component |
@@ -125,7 +144,7 @@ Integral current tasks return the complete tensor. K-slice tasks independently s
 
 ## 5. Self-contained synthetic examples
 
-The 60 task files expose `build_config()` without executing on import. Their physical inputs are written in each example, not hidden in `ExampleSupport`. The helper resolves repository fixtures and output locations. Direct execution uses the ordinary preset and is guarded by `PROGRAM_FILE`:
+The 67 task files expose `build_config()` without executing on import. Their physical inputs are written in each example, not hidden in `ExampleSupport`. The helper resolves repository fixtures and output locations. Direct execution uses the ordinary preset and is guarded by `PROGRAM_FILE`:
 
 ```bash
 julia --project=. examples/tasks/integral/shift_current_conventional.jl
@@ -198,9 +217,11 @@ For a 200 by 200 K-slice, an illustrative factorization is `NKdiv=(10,10)` and `
 | 34 | Shift Spin Current | Conventional | K-slice | Momentum-resolved shift spin current | Legacy seed or profile `full` | One energy, slice, demanded spin components, regularization `>0` | Optional source/target groups; `(a,s,b,c)` | q=0; nonzero q rejected; Spin Fourier capability | `synthetic_demo_ssck_{r,i}_conv.dat` | [input](examples/tasks/kslice/shift_spin_current_conventional.jl) |
 | 35 | Photon Drag Injection Current | Conventional | Integral | Finite-q injection current | `_tb.dat` | Optical controls, physical q, convention and transition window | Full rank-3 tensor; no output-band selector | **Explicit physical q required**; no spin; finite-q capability | `synthetic_demo_pdic_conv.dat` | [input](examples/tasks/integral/photon_drag_injection_current_conventional.jl) |
 | 36 | Photon Drag Injection Current | Conventional | K-slice | Momentum-resolved finite-q injection current | `_tb.dat` | One energy, slice, physical q, basis/transition controls | Total response; `(a,b,c)` | **Explicit physical q required**; no spin; finite-q capability | `synthetic_demo_pdick_{r,i}_conv.dat` | [input](examples/tasks/kslice/photon_drag_injection_current_conventional.jl) |
-| 37 | Band Structure | Conventional | K-path | Spectrum along an explicit connected high-symmetry path | `_tb.dat` or Packed HDF5 operator bundle | Path nodes, points per segment, `E_ref`, replica policy, Hermiticity tolerance | All bands in ascending order; no tensor selector | Direct Fourier only; task semantics selected by registry executor; no response qualification promotion | `<system>_bands.dat`, `<system>_kpath.json` | [input](examples/tasks/band/band_structure.jl) |
+| 37 | Band Structure | Conventional | K-path | Spectrum along an explicit connected high-symmetry path | `_tb.dat`, Packed HDF5 bundle, ABACUS CSR (including H/S-only), or OpenMX `.scfout` | Path nodes, points per segment, `E_ref`, replica policy, Hermiticity tolerance | All bands in ascending order; no tensor selector | Direct Fourier only; task semantics selected by registry executor; no response qualification promotion | `<system>_bands.dat`, `<system>_kpath.json` | [input](examples/tasks/band/band_structure.jl) |
 | 38 | Second-Harmonic Generation | Conventional | Integral | Complex susceptibility and conductivity | `_tb.dat` or Packed HDF5 operator bundle | `SHGParameters`, `Numerics` | 18 independent tensor components | All model bands; seven algebraic terms; explicit zero-temperature policy | `shg_chi_abc.dat`, `shg_sigma_abc.dat` | [input](examples/tasks/integral/second_harmonic_generation_conventional.jl) |
 | 39 | Second-Harmonic Generation | Conventional | K-slice | BZ-integrand density at one photon energy | `_tb.dat` or Packed HDF5 operator bundle | `SHGParameters`, `Numerics` | Explicit rank-three component and `BandSelection()` | No k weight; same kernel as Integral | `shg_chi_abc.dat`, `shg_sigma_abc.dat` | [input](examples/tasks/kslice/second_harmonic_generation_conventional.jl) |
+
+> **Tasks 40–67**: The remaining 28 registered tasks are organized by physics family in the sections below: [Linear and orbital response tasks](#linear-and-orbital-response-tasks) (12 tasks: `LT`/`LTK`, `LOR`/`LORK`, `OM`/`OMK`, Conventional & Projector), [Third-order responses](#third-order-responses-in-version-120) (4 tasks: `JC`/`JCK`, `THG`/`THGK`), [DC Hall task examples](#dc-hall-task-examples) (8 tasks: `AHC`/`AHCK`, `BCDC`/`BCDCK`, `BCQC`/`BCQCK`), and [Spin Hall conductivity](#spin-hall-conductivity) (4 tasks: `SHC`/`SHCK`, `ACSHC`/`ACSHCK`). Run `julia --project=. scripts/wanniernlqg.jl list-tasks` for a live registry query.
 
 ## Local slice normalization
 
@@ -253,7 +274,7 @@ Variables containing `BENCHMARK`, test-level/test-MPI selectors, deliberate slow
 5. Keep `metadata.txt` and model checksum with outputs; do not merge output directories from distinct configs.
 6. Run the documentation audit after edits: `julia --project=. scripts/check_user_guide_examples.jl`.
 
-The example audit checks the grouped public API documentation, all 60 registry tasks and example links, config compilation, explicit physical inputs, absence of optical placeholders in geometry, ordinary mesh and frequency presets, Band path controls, finite-q requirements, and unique output roots. The separate `check_documentation.jl` gate verifies English text, local links and Markdown syntax; package tests execute explicit smoke overrides.
+The example audit checks the grouped public API documentation, all 67 registry tasks and example links, config compilation, explicit physical inputs, absence of optical placeholders in geometry, ordinary mesh and frequency presets, Band path controls, finite-q requirements, and unique output roots. The separate `check_documentation.jl` gate verifies English text, local links and Markdown syntax; package tests execute explicit smoke overrides.
 
 ## Second-harmonic generation
 
@@ -310,6 +331,13 @@ The existing CLI accepts response files and explicitly selected Wannierization o
 See [normalized inputs and checkpoints](docs/NORMALIZED_INPUTS.md) for supported workflows, the removed gauge-aware entry, the limited Packed inventory and historical conversion boundaries.
 
 
+## Single-energy slices
+
+All 17 KSlice quantities with an energy axis take exactly one energy per task. To compare energies on the same plane, give each task its own ID. Each table then describes one map of a selected component or term.
+
+- Supply one chemical potential in `fermi_energies` for `AHCK`, `LTK`, `OMK`, `BCDCK`, `BCQCK` and `SHCK`. `AHCK` writes `intrinsic_ahc_total.dat`. The Hall and multipole tables record `# mu_eV=...`.
+- Supply one photon energy in `photon_energies` for `LORK`, `ACSHCK` and the optical current and harmonic slices. `LORK` writes `linear_optical_response_<term>.dat` and, for positive energy, `model_dielectric_increment_<term>_integrand.dat`. Both record `# photon_energy_ev=...` without an `_E00001` filename suffix. Multi-frequency `LOR` Integral output is unchanged.
+
 ## DC Hall task examples
 
 `IntrinsicHallParameters(fermi_energies=[...], temperature=0.0)` selects static zero-temperature intrinsic AHC occupations; nonzero temperature is rejected. `BerryMultipoleParameters` additionally requires a positive `relaxation_time_fs` and selects `integral_form=:fermi_surface` or `:fermi_sea`. These examples use an explicit closed three-dimensional model, 8 by 8 by 8 demonstration meshes and 2 by 2 by 2 smoke meshes. They do not qualify a material or a degenerate-subspace high-order calculation.
@@ -328,7 +356,7 @@ See [normalized inputs and checkpoints](docs/NORMALIZED_INPUTS.md) for supported
 See [BCD/BCQ domains, units and backend contracts](docs/BCD_BCQ.md). Existing BCDK/BCQK defaults remain finite differences; the new analytic route requires an explicit backend and Direct evaluation. Finite-region integration adds no boundary term and retains its output warning.
 
 
-Geometry defaults and VASP/QE Wannier mesh input are described in [the internal migration note](docs/GEOMETRY_OPTIONS_MIGRATION.md).
+Geometry defaults and VASP/QE Wannier mesh input are described in [the migration guide](docs/GEOMETRY_OPTIONS_MIGRATION.md).
 
 ## Response near-degeneracy groups
 
@@ -336,6 +364,21 @@ Projector, Wilson Loop and Geometric Loop response paths use adjacent-gap chain 
 
 The legacy Projector and Geometric quantum-geometry marker entries retain their original exact-spectral admissibility check as a separate prerequisite. The returned exact ranges do not determine the response chain. Thus an unresolved distinct tiny gap still rejects at those entries; increasing the response threshold cannot disable that check. Dedicated Wilson and Geometric response-only markers retain their original separation from operator reconstruction checks.
 
-Geometric Loop does not support Quantum Hermitian Connection in 1.2. Such requests are rejected explicitly; select Conventional, Projector, or Wilson Loop QHC explicitly when appropriate. Other Geometric Loop responses are unaffected.
+Geometric Loop does not support Quantum Hermitian Connection in 1.3.0. Such requests are rejected explicitly; select Conventional, Projector, or Wilson Loop QHC explicitly when appropriate. Other Geometric Loop responses are unaffected.
 
 Native orthogonal models can also use [direct low dimensional physical inputs](docs/NATIVE_MODELS.md#direct-low-dimensional-physical-inputs). A physical 1x1/2x2 lattice determines the standard x/xy momentum dimension; model-owned one-Angstrom auxiliary directions supply reference volume without adding sampling axes. Existing complete 3x3 inputs retain their behavior.
+
+## Spin Hall conductivity
+
+Use `SpinHallParameters` for DC scans over strictly increasing `fermi_energies` in eV. The optional `broadening_ev` defaults to zero. Use `ACSpinHallParameters` for spectra over nonnegative `photon_energies` at a fixed `fermi_energy` in eV. AC requires positive `broadening_ev`, including at zero photon energy.
+
+Both tasks require `temperature` in K and default to `input_semantics = :complete_spin_velocity` with the full six-operator chain. Select `:defined_finite_model` for a closed spin model. Outputs use SI units `(hbar/2e) S/m` (3D bulk), `(hbar/2e) S` (2D sheet), `(hbar/2e) S*m` (1D line), and `(hbar/2e) S*m^2` (K-slice integrand). See [spin Hall conductivity](docs/SPIN_HALL_CONDUCTIVITY.md).
+
+| Quantity | Method | Observable | Example |
+| --- | --- | --- | --- |
+| DC spin Hall conductivity (`SHC`) | Conventional | Full `3*d^2` spin Hall tensor (`alpha,beta in 1..d`, `gamma in 1..3`) | [input](examples/tasks/integral/spin_hall_conductivity_conventional.jl) |
+| DC spin Hall conductivity slice (`SHCK`) | Conventional | Selected `(alpha,beta,gamma)` local k-space integrand | [input](examples/tasks/kslice/spin_hall_conductivity_conventional.jl) |
+| AC spin Hall conductivity (`ACSHC`) | Conventional | Full `3*d^2` tensor at fixed Fermi energy | [input](examples/tasks/integral/ac_spin_hall_conductivity_conventional.jl) |
+| AC spin Hall conductivity slice (`ACSHCK`) | Conventional | Selected component at one photon energy | [input](examples/tasks/kslice/ac_spin_hall_conductivity_conventional.jl) |
+
+Pass a task directory or a table path to `read_spin_hall_result`. Use `table.quantity` to identify the scan and `table.axis` for the energy values in eV.

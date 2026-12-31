@@ -1,23 +1,23 @@
-"""Compare an external EIG with the selected raw VASP WAVECAR eigenvalues.
-
-The file-topology path deliberately does not claim to own or regenerate EIG.
-Only its numerical identity with the raw coefficient source permits the same
-source operator generators to run.  WAVECAR metadata records are read without
-loading coefficient arrays.
-"""
-function _validate_file_topology_vasp_eig(config, resolved_matrices)
+"""Compare an external EIG with the selected raw VASP WAVECAR eigenvalues."""
+function _validate_file_topology_vasp_eig_against_source(
+    config,
+    eig::IO.WannierEIG;
+    expected_num_bands::Union{Nothing, Int} = nothing,
+    expected_num_kpts::Union{Nothing, Int} = nothing,
+)
     provider = config.input.matrix_elements
     provider isa NativeVASPPAWMatrices && provider.topology_mmn_file !== nothing || return nothing
     source = config.input.source
     source isa VASPWavefunctionSource ||
         throw(ArgumentError("NATIVE_OPERATOR_VASP_SOURCE_REQUIRED"))
-    eig = IO.read_wannier_eig(config.input.eig_file)
     header = SymmetryFoundation.read_vasp_wavecar_header(source.wavecar_file)
     source.spin_channel <= header.spin_channels ||
         throw(ArgumentError("NATIVE_OPERATOR_VASP_SPIN_CHANNEL_MISMATCH"))
     bands = SymmetryFoundation.selected_band_range(source.band_range, header.num_bands)
-    eig.num_bands == length(bands) == resolved_matrices.mmn.num_bands &&
-    eig.num_kpts == header.num_kpoints == resolved_matrices.mmn.num_kpts ||
+    eig.num_bands == length(bands) &&
+    (expected_num_bands === nothing || eig.num_bands == expected_num_bands) &&
+    eig.num_kpts == header.num_kpoints &&
+    (expected_num_kpts === nothing || eig.num_kpts == expected_num_kpts) ||
         throw(ArgumentError("NATIVE_OPERATOR_VASP_EIG_DIMENSION_MISMATCH"))
     tolerance_ev = 1.0e-10
     open(source.wavecar_file, "r") do stream
@@ -48,6 +48,25 @@ function _validate_file_topology_vasp_eig(config, resolved_matrices)
         end
     end
     return nothing
+end
+
+"""Compare an external EIG with the selected raw VASP WAVECAR eigenvalues.
+
+The file-topology path deliberately does not claim to own or regenerate EIG.
+Only its numerical identity with the raw coefficient source permits the same
+source operator generators to run.  WAVECAR metadata records are read without
+loading coefficient arrays.
+"""
+function _validate_file_topology_vasp_eig(config, resolved_matrices)
+    provider = config.input.matrix_elements
+    provider isa NativeVASPPAWMatrices && provider.topology_mmn_file !== nothing || return nothing
+    eig = IO.read_wannier_eig(config.input.eig_file)
+    return _validate_file_topology_vasp_eig_against_source(
+        config,
+        eig;
+        expected_num_bands = resolved_matrices.mmn.num_bands,
+        expected_num_kpts = resolved_matrices.mmn.num_kpts,
+    )
 end
 
 """Permit only an authenticated uIu continuation in a fresh publication workspace."""
@@ -261,6 +280,7 @@ function generate_native_operator_outputs(
                 output_spn_file = paths[:spn_file],
                 provenance_json = paths[:spn_provenance_file],
                 execution,
+                target_contract = pdwf_enabled(config) ? target : nothing,
             )
         end
         result.passed || throw(ArgumentError("NATIVE_OPERATOR_GENERATION_FAILED: SPN"))

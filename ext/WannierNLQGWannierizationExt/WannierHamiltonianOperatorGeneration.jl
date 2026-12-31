@@ -115,18 +115,6 @@ function _generation_authoritative_hamiltonian(config::WannierHamiltonianOperato
             eig_file = config.eig_file,
             construction_policy = config.construction_policy,
         )
-    elseif config.authoritative_hamiltonian isa SymmetrizedDFTHamiltonian
-        config.wavefunction_gauge_hdf5 === nothing && throw(
-            ArgumentError(
-                "SYMMETRIZED_HAMILTONIAN_ARTIFACT_REQUIRED: wavefunction_gauge_hdf5 is missing",
-            ),
-        )
-        return _symmetrized_authoritative_band_hamiltonian(
-            source,
-            something(config.wavefunction_gauge_hdf5),
-            config.authoritative_hamiltonian,
-            construction_policy = config.construction_policy,
-        )
     end
     throw(ArgumentError("unsupported authoritative Hamiltonian backend"))
 end
@@ -298,7 +286,7 @@ function _hamiltonian_operator_closure_scope(
             haskey(root_attributes, key) ||
                 throw(ArgumentError("CLOSURE_SCOPE_ARTIFACT_INVALID: missing $(key)"))
         end
-        String(read(root_attributes["schema"])) == STAR_COVARIANT_PAW_GAUGE_SCHEMA ||
+        String(read(root_attributes["schema"])) == "WannierNLQG.star_covariant_paw_gauge" ||
             throw(ArgumentError("CLOSURE_SCOPE_ARTIFACT_INVALID: schema differs"))
         String(read(root_attributes["schema_version"])) == "2.0" || throw(
             ArgumentError(

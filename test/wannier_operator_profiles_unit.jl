@@ -180,17 +180,11 @@ end
     # This witness cannot silently substitute different explicit frozen states.
     changed_selection = _profile_modified_config(fixture.config; frozen_states = [(1, 2), (2, 2)])
     @test_throws ArgumentError _profile_preparation_scope(changed_selection, fixture.eig)
-    for route in (:ordinary, :native_sawf, :symmetrized_sawf)
+    for route in (:ordinary, :native_sawf)
         mktempdir() do directory
             gauge_hdf5 =
                 _profile_write_gauge(directory, route, fixture.eig; target_config = fixture.config)
-            source =
-                route == :ordinary ? nothing :
-                WannierNLQG.SymmetryFoundation.QuantumEspressoWavefunctionSource(
-                    joinpath(directory, "gauge-source", "fixture.save");
-                    band_range = 1:2,
-                    include_time_reversal = false,
-                )
+            source = nothing
             gauge_contract = _profile_gauge_contract(
                 parent_extension,
                 route,
@@ -203,9 +197,7 @@ end
                 fixture.config;
                 source,
                 wavefunction_gauge_hdf5 = gauge_hdf5,
-                authoritative_hamiltonian = route == :symmetrized_sawf ?
-                                            PROFILE_W.SymmetrizedDFTHamiltonian() :
-                                            PROFILE_W.NativeDFTHamiltonian(),
+                authoritative_hamiltonian = PROFILE_W.NativeDFTHamiltonian(),
             )
             authority = Base.invokelatest(
                 extension.authoritative_band_hamiltonian,
@@ -293,9 +285,7 @@ end
                         PROFILE_CORE.OperatorTask(quantity = :zeeman_interband_berry_curvature),
                     ) : (),
                     construction_policy = :standard,
-                    authoritative_hamiltonian = route == :symmetrized_sawf ?
-                                                PROFILE_W.SymmetrizedDFTHamiltonian() :
-                                                PROFILE_W.NativeDFTHamiltonian(),
+                    authoritative_hamiltonian = PROFILE_W.NativeDFTHamiltonian(),
                     source = source,
                     wavefunction_gauge_hdf5 = gauge_hdf5,
                     mmn_file = inputs.mmn_file,

@@ -890,46 +890,6 @@ function generated_native_eigenvalue_path(input)
     return expected
 end
 
-"""
-    SymmetryCompletedQEPAWMatrices(nnkp_file, gauge_hdf5; artifact_dir, ...)
-
-Generate QE PAW-aware MMN/AMN from the authoritative completed wavefunctions in
-one sealed star-gauge artifact. NNKP supplies only topology and trial functions;
-its independently diagonalized band gauge is not reused.
-"""
-struct SymmetryCompletedQEPAWMatrices <: AbstractWannierMatrixElementSource
-    nnkp_file::String
-    gauge_hdf5::String
-    artifact_dir::String
-    thresholds::QEPAWParityThresholds
-    qualification_mode::Symbol
-
-    function SymmetryCompletedQEPAWMatrices(
-        nnkp_file::AbstractString,
-        gauge_hdf5::AbstractString;
-        artifact_dir::AbstractString,
-        thresholds::QEPAWParityThresholds = QEPAWParityThresholds(),
-        qualification_mode::Symbol = :standard,
-    )
-        isempty(strip(nnkp_file)) && throw(ArgumentError("NNKP path must not be empty"))
-        isempty(strip(gauge_hdf5)) && throw(ArgumentError("gauge_hdf5 path must not be empty"))
-        isempty(strip(artifact_dir)) && throw(ArgumentError("artifact_dir must not be empty"))
-        qualification_mode == :standard || throw(
-            ArgumentError(
-                "SymmetryCompletedQEPAWMatrices supports only qualification_mode=:standard; " *
-                "use the independent low-level generator for its explicit strict contract.",
-            ),
-        )
-        return new(
-            String(nnkp_file),
-            String(gauge_hdf5),
-            String(artifact_dir),
-            thresholds,
-            qualification_mode,
-        )
-    end
-end
-
 """Immutable native inputs and representation-compatibility controls."""
 Base.@kwdef struct WannierizationInputConfig
     construction_policy::Symbol = :standard
@@ -963,7 +923,14 @@ Base.@kwdef struct WannierizationInputConfig
         WavefunctionPreparationExecutionConfig()
     geometry::Union{Nothing, WannierizationGeometry} = nothing
     operation_indices::Union{Nothing, Vector{Int}} = nothing
+    dis_proj_min::Union{Nothing, Float64} = nothing
+    dis_proj_max::Union{Nothing, Float64} = nothing
+    dis_proj_auto::Bool = false
 end
+
+# Preserve the older 30-argument input constructor by supplying the optional PDWF trailing fields.
+WannierizationInputConfig(args::Vararg{Any, 30}) =
+    WannierizationInputConfig(args..., nothing, nothing, false)
 
 # Preserve the older 29-argument input constructor by supplying the newly optional trailing field.
 WannierizationInputConfig(args::Vararg{Any, 29}) = WannierizationInputConfig(args..., nothing)
@@ -977,8 +944,6 @@ WannierizationInputConfig(args::Vararg{Any, 27}) =
 
 """Immutable numerical solver, initialization, and deterministic execution controls."""
 struct WannierizationSolverConfig
-    smv_fletcher_reeves_two_stage_audit_thresholds::SMVFletcherReevesTwoStageAuditThresholds
-    smv_fletcher_reeves_two_stage_audit_manifest::Union{Nothing, String}
     initialization::Symbol
     z_mix_ratio::Float64
     u_mix_ratio::Float64
@@ -997,7 +962,6 @@ end
 
 """Construct the supported solver; algorithm constants are internal, stage controls own budgets."""
 function WannierizationSolverConfig(;
-    smv_fletcher_reeves_two_stage_audit_thresholds = SMVFletcherReevesTwoStageAuditThresholds(),
     initialization = :amn,
     z_mix_ratio = 0.5,
     u_mix_ratio = 1.0,
@@ -1011,6 +975,8 @@ function WannierizationSolverConfig(;
     symmetrize_z = true,
     parallel = :serial,
     random_seed = 0x6e6c716773617766,
+    u_optimizer = :fletcher_reeves,
+    lbfgs_memory = 15,
     kwargs...,
 )
     isempty(kwargs) || throw(
@@ -1021,15 +987,14 @@ function WannierizationSolverConfig(;
     )
     acceleration = WannierizationAccelerationConfig(
         schedule = :two_stage,
-        strategy = :fixed,
         disentanglement_max_steps = stage_controls.dis_num_iter,
         disentanglement_objective_tolerance = stage_controls.dis_conv_tol,
         z_stability_window = stage_controls.dis_conv_window,
         localization_max_steps = stage_controls.num_iter,
+        u_optimizer = u_optimizer,
+        lbfgs_memory = lbfgs_memory,
     )
     return WannierizationSolverConfig(
-        smv_fletcher_reeves_two_stage_audit_thresholds,
-        nothing, # Historical storage field; no solver-side audit-manifest input.
         initialization,
         z_mix_ratio,
         u_mix_ratio,
@@ -1051,7 +1016,7 @@ end
 Base.@kwdef struct WannierizationCheckpointConfig
     restart_hdf5::Union{Nothing, String} = nothing
     checkpoint_hdf5::Union{Nothing, String} = nothing
-    num_dump_cycles::Int = 100
+    num_dump_cycles::Int = 0
     recovery::Symbol = :continue
     storage::Symbol = :embedded
     reference_root::Union{Nothing, String} = nothing
@@ -1112,8 +1077,8 @@ const WANNIERIZATION_CONFIG_LEAF_FIELDS = (
     WANNIERIZATION_RUNTIME_CONFIG_FIELDS...,
     WANNIERIZATION_OUTPUT_CONFIG_FIELDS...,
 )
-@assert length(WANNIERIZATION_CONFIG_LEAF_FIELDS) == 77
-@assert length(unique(WANNIERIZATION_CONFIG_LEAF_FIELDS)) == 77
+@assert length(WANNIERIZATION_CONFIG_LEAF_FIELDS) == 78
+@assert length(unique(WANNIERIZATION_CONFIG_LEAF_FIELDS)) == 78
 
 # Store one native Wannierization workflow as five immutable configuration groups.
 Base.@kwdef struct WannierizationConfig
@@ -1140,11 +1105,6 @@ function _replace_wannierization_group(group::WannierizationSolverConfig, replac
     haskey(replacements, :acceleration) && throw(
         ArgumentError(
             "solver.acceleration is internal; use dis_num_iter and num_iter stage budgets.",
-        ),
-    )
-    haskey(replacements, :smv_fletcher_reeves_two_stage_audit_manifest) && throw(
-        ArgumentError(
-            "solver.smv_fletcher_reeves_two_stage_audit_manifest is unsupported; use the independent explicit audit API.",
         ),
     )
     values = merge(NamedTuple{names}(Tuple(getfield(group, name) for name in names)), replacements)
@@ -1208,7 +1168,7 @@ always selects `:smv_fletcher_reeves_two_stage`. No audit manifest is required.
 The path uses separated SMV disentanglement and Fletcher--Reeves localization;
 the validated external-oracle envelope additionally fixes `schedule=:two_stage`,
 `AMNExactFrozenInitialization()`, identical WIN/EIG/MMN/AMN data and windows,
-Float64 arithmetic, five-step FR restarts, `u_recursive_localization_trial_step=2.0`, and identical
+Float64 arithmetic, five-step FR restarts, and identical
 iteration budgets. Runs outside that envelope remain valid default executions
 but do not inherit an external-oracle parity claim.
 

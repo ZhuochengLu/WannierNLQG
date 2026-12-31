@@ -7,10 +7,22 @@ using Spglib
 using TOML
 
 const ROOT = normpath(joinpath(@__DIR__, ".."))
-const CANONICALIZATION_SOURCE =
-    joinpath(ROOT, "src", "SymmetryFoundation", "MagneticPointGroupCanonicalization.jl")
-const GENERATED_SOURCE =
-    joinpath(ROOT, "src", "SymmetryFoundation", "GeneratedMagneticPointGroupCatalog.jl")
+const CANONICALIZATION_SOURCE = joinpath(
+    ROOT,
+    "lib",
+    "WannierNLQGBase",
+    "src",
+    "SymmetryFoundation",
+    "MagneticPointGroupCanonicalization.jl",
+)
+const GENERATED_SOURCE = joinpath(
+    ROOT,
+    "lib",
+    "WannierNLQGBase",
+    "src",
+    "SymmetryFoundation",
+    "GeneratedMagneticPointGroupCatalog.jl",
+)
 const SPECIFICATION = joinpath(ROOT, "docs", "MAGNETIC_POINT_GROUP_CONVENTION.md")
 const RECEIPT = joinpath(ROOT, "catalog-generation-receipt.json")
 
@@ -18,6 +30,9 @@ include(CANONICALIZATION_SOURCE)
 
 const GENERATION_CONTRACT = "wanniernlqg.spglib-magnetic-point-group-catalog/1.0"
 const RECEIPT_SCHEMA = "wanniernlqg.catalog-generation-receipt/1.0"
+# Preserve the original catalog's embedded generator provenance during path-only migrations.
+# The receipt separately binds the actual generator used for each byte-exact replay.
+const CATALOG_SOURCE_GENERATOR_SHA256 = "1bcb544b6293beb8cd3c44f0b8e88bb9ef6c78f7f4102e9de518df46ee7361cd"
 const EXPECTED_SPGLIB = (
     julia_version = v"1.2.0",
     julia_commit = "d7666d94b95da444eb0e0d1d980cf6b45381893a",
@@ -537,7 +552,7 @@ function render_generation_receipt(
             ),
         ),
         outputs = (
-            generated_source = "src/SymmetryFoundation/GeneratedMagneticPointGroupCatalog.jl",
+            generated_source = "lib/WannierNLQGBase/src/SymmetryFoundation/GeneratedMagneticPointGroupCatalog.jl",
             generated_source_sha256,
             display_catalog_sha256,
         ),
@@ -564,8 +579,12 @@ function generate_catalog_artifacts()
         catalog,
         (coordinate_basis_cases_checked = _generation_covariance_audit(catalog, canonical_groups),),
     )
-    generated_source, display_catalog_sha256 =
-        render_generated_source(catalog, canonical_groups, generator_sha256, specification_sha256)
+    generated_source, display_catalog_sha256 = render_generated_source(
+        catalog,
+        canonical_groups,
+        CATALOG_SOURCE_GENERATOR_SHA256,
+        specification_sha256,
+    )
     receipt = render_generation_receipt(
         bytes2hex(sha256(generated_source)),
         display_catalog_sha256,

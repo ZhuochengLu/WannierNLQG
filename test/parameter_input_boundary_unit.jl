@@ -174,15 +174,44 @@ case!("configuration_reference_fields") do
     )
     documented = [m.captures[1] for m in eachmatch(r"\| `[^`]+` \| `([^`]+)` \|", text)]
     expected = [
-        "$group.$field" for (group, type) in groups for field in fieldnames(type) if
-        field ∉ (:acceleration, :smv_fletcher_reeves_two_stage_audit_manifest)
+        "$group.$field" for (group, type) in groups for
+        field in fieldnames(type) if field ∉ (:acceleration,)
     ]
     @test documented == expected
-    for old in ("max_iterations", "convergence_tolerance", "convergence_window", "localize")
+    for old in (
+        "max_iterations",
+        "convergence_tolerance",
+        "convergence_window",
+        "localize",
+        "smv_fletcher_reeves_two_stage_audit_manifest",
+        "smv_fletcher_reeves_two_stage_audit_thresholds",
+    )
         @test !("solver.$old" in documented)
     end
     toml = TOML.parse(only([m.captures[1] for m in eachmatch(r"```toml\n(.*?)```"s, text)]))
     @test R._workflow_stage_solver(toml["solver"]).stage_controls == W.WannierizationStageControls()
+    for (retired, value) in (
+        ("smv_fletcher_reeves_two_stage_audit_manifest", "retired.json"),
+        (
+            "smv_fletcher_reeves_two_stage_audit_thresholds",
+            Dict("u_nonstep_relative_tolerance" => 1e-8),
+        ),
+    )
+        @test_throws ArgumentError W.WannierizationSolverConfig(; Symbol(retired) => value)
+        @test_throws ArgumentError R._workflow_stage_solver(
+            merge(copy(toml["solver"]), Dict(retired => value)),
+        )
+        @test_throws ArgumentError R._workflow_input_struct(
+            W.WannierizationSolverConfig,
+            Dict(retired => value),
+            "solver",
+            pwd(),
+        )
+        @test_throws ArgumentError W._replace_wannierization_group(
+            W.WannierizationSolverConfig(),
+            NamedTuple{(Symbol(retired),)}((value,)),
+        )
+    end
 end
 
 case!("inferred_mesh_validity") do

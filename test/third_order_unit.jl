@@ -1162,4 +1162,188 @@ end
     @test R.second_harmonic_occupation(0.0, 0.0, 1e-8)==1.0
     @test C.fermi_dirac([0.0], 0.0, 1e-8)==[0.5]
 end
+
+if !@isdefined(ZeroBasedTHGOutput)
+    struct ZeroBasedTHGOutput <: AbstractArray{ComplexF64, 5}
+        parent::Array{ComplexF64, 5}
+    end
+    Base.size(a::ZeroBasedTHGOutput) = size(a.parent)
+    Base.axes(a::ZeroBasedTHGOutput) = map(n -> 0:(n - 1), size(a.parent))
+    Base.getindex(a::ZeroBasedTHGOutput, i1::Int, i2::Int, i3::Int, i4::Int, i5::Int) =
+        a.parent[i1 + 1, i2 + 1, i3 + 1, i4 + 1, i5 + 1]
+    Base.setindex!(a::ZeroBasedTHGOutput, v, i1::Int, i2::Int, i3::Int, i4::Int, i5::Int) =
+        (a.parent[i1 + 1, i2 + 1, i3 + 1, i4 + 1, i5 + 1] = v)
+end
+if !@isdefined(ZeroBasedTHG4D)
+    struct ZeroBasedTHG4D{T} <: AbstractArray{T, 4}
+        parent::Array{T, 4}
+    end
+    Base.size(a::ZeroBasedTHG4D) = size(a.parent)
+    Base.axes(a::ZeroBasedTHG4D) = map(n -> 0:(n - 1), size(a.parent))
+    Base.getindex(a::ZeroBasedTHG4D, i1::Int, i2::Int, i3::Int, i4::Int) =
+        a.parent[i1 + 1, i2 + 1, i3 + 1, i4 + 1]
+    Base.setindex!(a::ZeroBasedTHG4D, v, i1::Int, i2::Int, i3::Int, i4::Int) =
+        (a.parent[i1 + 1, i2 + 1, i3 + 1, i4 + 1] = v)
+end
+
+@testset "Phase 1.5 THG entry-point bounds and dimension validation (P0-05)" begin
+    M = WannierNLQG.MatrixElements
+    R = WannierNLQG.Responses
+    model = WannierNLQG.IO.read_wannier_tb(
+        joinpath(@__DIR__, "..", "examples", "fixtures", "synthetic_runtime", "synthetic_tb.dat"),
+    )
+    req3 = M.MatrixElementRequest(
+        M.HAMILTONIAN_DERIVATIVES,
+        M.HAMILTONIAN_SECOND_DERIVATIVES,
+        M.INTERNAL_CONNECTION,
+        M.INTERNAL_CONNECTION_DERIVATIVES,
+        M.BERRY_CONNECTION,
+        M.VELOCITY_VERTICES,
+        M.WANNIER_CURVATURE;
+        spatial_dimension = 3,
+        denominator_regularization = 1e-3,
+    )
+    plan3 = M.compile_matrix_plan(req3; source_gauge_required = false)
+    ws3 = M.prepare_real_space!(M.MatrixElementWorkspace(model, plan3), model)
+    d3 = M.compute_kpoint!(ws3, model, [0.13, 0.21, 0.07])
+    thg_ws = R.ThirdHarmonicWorkspace(model.num_orbitals)
+    policy = R.HarmonicFrequencyPolicy(false, 0.05, 0.05, 1e-3)
+    thg_kw = (
+        fermi_energy = 0.0,
+        temperature = 300.0,
+        policy = policy,
+        eta_correction = false,
+        exact_occupations = false,
+        formulation = :both,
+    )
+    # Short output axes must throw DimensionMismatch before any @inbounds access
+    for bad_shape in
+        ((1, 2, 4, 2, 2), (2, 1, 4, 2, 2), (2, 2, 3, 2, 2), (2, 2, 4, 1, 2), (2, 2, 4, 2, 1))
+        @test_throws DimensionMismatch R.third_harmonic_response!(
+            zeros(ComplexF64, bad_shape...),
+            thg_ws,
+            d3,
+            [0.4, 0.8],
+            [(1, 1, 1, 1), (1, 2, 3, 3)];
+            thg_kw...,
+        )
+    end
+    # Invalid tensor component indices must throw ArgumentError
+    for bad_comp in ([(0, 1, 1, 1)], [(1, 1, 1, 4)], [(1, 2, -1, 1)])
+        @test_throws ArgumentError R.third_harmonic_response!(
+            zeros(ComplexF64, 1, 1, 4, 2, 2),
+            thg_ws,
+            d3,
+            [0.4],
+            bad_comp;
+            thg_kw...,
+        )
+    end
+    # Mismatched workspace band count must throw DimensionMismatch
+    thg_ws_bad = R.ThirdHarmonicWorkspace(model.num_orbitals + 1)
+    @test_throws DimensionMismatch R.third_harmonic_response!(
+        zeros(ComplexF64, 1, 1, 4, 2, 2),
+        thg_ws_bad,
+        d3,
+        [0.4],
+        [(1, 1, 1, 1)];
+        thg_kw...,
+    )
+    # 2D matrix-element data must be rejected cleanly with DimensionMismatch
+    req2 = M.MatrixElementRequest(
+        M.HAMILTONIAN_DERIVATIVES,
+        M.HAMILTONIAN_SECOND_DERIVATIVES,
+        M.INTERNAL_CONNECTION,
+        M.INTERNAL_CONNECTION_DERIVATIVES,
+        M.BERRY_CONNECTION,
+        M.VELOCITY_VERTICES,
+        M.WANNIER_CURVATURE;
+        spatial_dimension = 2,
+        denominator_regularization = 1e-3,
+    )
+    plan2 = M.compile_matrix_plan(req2; source_gauge_required = false)
+    ws2 = M.prepare_real_space!(M.MatrixElementWorkspace(model, plan2), model)
+    d2 = M.compute_kpoint!(ws2, model, [0.13, 0.21, 0.0])
+    @test_throws DimensionMismatch R.third_harmonic_response!(
+        zeros(ComplexF64, 1, 1, 4, 2, 2),
+        thg_ws,
+        d2,
+        [0.4],
+        [(1, 1, 1, 1)];
+        thg_kw...,
+    )
+    # Commit 1.5c: Mixed-band ThirdHarmonicWorkspace (2-band geometry + 1-band batch) must be rejected at construction
+    thg_ws2 = R.ThirdHarmonicWorkspace(2)
+    @test_throws DimensionMismatch R.ThirdHarmonicWorkspace(
+        thg_ws2.geometry,
+        thg_ws2.occupations,
+        thg_ws2.matrices,
+        thg_ws2.gap_factors,
+        thg_ws2.coefficients,
+        R.ThirdHarmonicBatchScratch(1),
+    )
+    # 0-based AbstractArray output must be rejected before fill! / @inbounds
+    out_zero_thg = ZeroBasedTHGOutput(zeros(ComplexF64, 1, 1, 4, 2, 2))
+    @test_throws ArgumentError R.third_harmonic_response!(
+        out_zero_thg,
+        thg_ws,
+        d3,
+        [0.4],
+        [(1, 1, 1, 1)];
+        thg_kw...,
+    )
+    # Commit 1.5d (§3.1 P0-05): 1-band ThirdOrderGeometry with 0-based R or Q must be rejected
+    thg_ws1 = R.ThirdHarmonicWorkspace(1)
+    g1_base = thg_ws1.geometry
+    r_zero = ZeroBasedTHG4D(zeros(ComplexF64, 1, 1, 3, 3))
+    q_zero = ZeroBasedTHG4D(zeros(ComplexF64, 1, 1, 3, 3))
+    g1_bad_r = M.ThirdOrderGeometry(
+        g1_base.dipoles,
+        g1_base.dipole_derivatives,
+        r_zero,
+        g1_base.literature_derivative_numerators,
+        g1_base.velocities,
+        g1_base.velocity_derivatives,
+        g1_base.ratios,
+        g1_base.ratio_derivatives,
+        g1_base.gradients,
+        g1_base.hessians,
+        g1_base.bare,
+        g1_base.regular,
+        g1_base.regular_dipoles,
+        g1_base.commutator_a,
+        g1_base.commutator_h,
+        g1_base.diagnostics,
+        g1_base.gap_diagnostics,
+    )
+    g1_bad_q = M.ThirdOrderGeometry(
+        g1_base.dipoles,
+        g1_base.dipole_derivatives,
+        g1_base.finite_literature_derivatives,
+        q_zero,
+        g1_base.velocities,
+        g1_base.velocity_derivatives,
+        g1_base.ratios,
+        g1_base.ratio_derivatives,
+        g1_base.gradients,
+        g1_base.hessians,
+        g1_base.bare,
+        g1_base.regular,
+        g1_base.regular_dipoles,
+        g1_base.commutator_a,
+        g1_base.commutator_h,
+        g1_base.diagnostics,
+        g1_base.gap_diagnostics,
+    )
+    for g_bad in (g1_bad_r, g1_bad_q)
+        @test_throws ArgumentError R.ThirdHarmonicWorkspace(
+            g_bad,
+            thg_ws1.occupations,
+            thg_ws1.matrices,
+            thg_ws1.gap_factors,
+            thg_ws1.coefficients,
+            thg_ws1.batch,
+        )
+    end
+end
 end

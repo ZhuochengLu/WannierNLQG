@@ -66,7 +66,7 @@ function scalar_connection(k, p)
     return value
 end
 
-@testset "AHC slices retain real zero-T occupation, vector mu and SI density" begin
+@testset "AHC slices retain real zero-T occupation, single mu and SI density" begin
     input = AnalyticKInput(
         hamiltonian = hall_hamiltonian,
         num_orbitals = 2,
@@ -76,31 +76,29 @@ end
         derivative_method = :automatic,
         source_file = @__FILE__
     )
-    for method in ("Conventional", "Projector")
+    for method in ("Conventional", "Projector"), mu in (-3.0, 0.0, 3.0)
         result = compute(
             configuration(
                 input,
                 "AHCK",
-                IntrinsicHallParameters(fermi_energies = [-3.0, 0.0, 3.0]),
+                IntrinsicHallParameters(fermi_energies = [mu]),
                 (1, 2);
                 method,
             ),
         )
         if root_owner()
-            paths = sort(filter(p -> endswith(p, ".dat"), result.outputs))
-            @test length(paths) == 3
-            @test length(unique(paths)) == 3
-            for (mu_index, path) in enumerate(paths)
-                @test occursin("S*m^2 k_integrand", read(path, String))
-                @test occursin("T0-real-energy-less-than-or-equal-mu", read(path, String))
-                table = rows(path)
-                @test length(table) == 4
-                for row in table
-                    x, y = 2pi .* row[1:2]
-                    curvature = mu_index == 2 ? 1.7 / (2 * (x^2 + y^2 + 1.7^2)^(3/2)) : 0.0
-                    expected = -1.602176634e-19^2 / 1.054571817e-34 * 1e-20 * curvature
-                    @test row[4] ≈ expected rtol = 2e-11 atol = 1e-35
-                end
+            path = only(filter(p -> endswith(p, ".dat"), result.outputs))
+            @test basename(path) == "intrinsic_ahc_total.dat"
+            @test "# mu_eV=$mu" in readlines(path)
+            @test occursin("S*m^2 k_integrand", read(path, String))
+            @test occursin("T0-real-energy-less-than-or-equal-mu", read(path, String))
+            table = rows(path)
+            @test length(table) == 4
+            for row in table
+                x, y = 2pi .* row[1:2]
+                curvature = iszero(mu) ? 1.7 / (2 * (x^2 + y^2 + 1.7^2)^(3/2)) : 0.0
+                expected = -1.602176634e-19^2 / 1.054571817e-34 * 1e-20 * curvature
+                @test row[4] ≈ expected rtol = 2e-11 atol = 1e-35
             end
         end
     end
@@ -121,11 +119,12 @@ end
     )
     for quantity in ("BCDCK", "BCQCK"),
         form in (:fermi_surface, :fermi_sea),
-        temperature in (0.0, 300.0)
+        temperature in (0.0, 300.0),
+        chemical_potential in (0.0, 0.013)
 
         component = quantity == "BCDCK" ? (2, 1, 1) : (2, 1, 1, 1)
         physics = BerryMultipoleParameters(
-            fermi_energies = [0.0, 0.013],
+            fermi_energies = [chemical_potential],
             temperature = temperature,
             relaxation_time_fs = 7.0,
             integral_form = form,
@@ -137,7 +136,11 @@ end
             moment_path = only(filter(p -> endswith(p, "_moments.dat"), result.outputs))
             sigma_path = only(filter(p -> endswith(p, "_conductivity.dat"), result.outputs))
             moment_rows, sigma_rows = rows(moment_path), rows(sigma_path)
-            @test length(sigma_rows) == 8
+            @test length(sigma_rows) == 4
+            for path in (moment_path, sigma_path)
+                @test "# mu_eV=$chemical_potential" in readlines(path)
+            end
+            @test all(row -> row[4] == chemical_potential, sigma_rows)
             @test occursin(
                 quantity == "BCDCK" ? "A*m^3/V^2" : "A*m^4/V^3",
                 read(sigma_path, String),

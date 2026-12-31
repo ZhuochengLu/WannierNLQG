@@ -28,5 +28,11 @@ end
 end
 
 if abspath(PROGRAM_FILE) == @__FILE__
-    exit(BandStructurePlot.main())
+    try
+        exit(BandStructurePlot.main())
+    catch err
+        err isa InterruptException && rethrow()
+        println(stderr, "ERROR: ", err isa ErrorException ? err.msg : sprint(showerror, err))
+        exit(2)
+    end
 end

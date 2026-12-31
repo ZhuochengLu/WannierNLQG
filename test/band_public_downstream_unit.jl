@@ -52,7 +52,7 @@ end
         workflow._completed_public_band_representation,
         fixture.representation,
     )
-    legacy_result = wf._solve_symmetry_adapted_wannierization(
+    legacy_result = wf._solve_wannierization_config(
         modified_wannierization_config(
             fixture.config;
             stage_controls = WANNIERIZATION.WannierizationStageControls(
@@ -248,8 +248,17 @@ end kpoints
             @test reread.effective_compatibility_policy == :off
             internal_version = mode == :ordinary ? "1.16" : "1.17"
             internal = band_downstream_contract_copy(prepared.representation, internal_version)
-            @test Base.invokelatest(solver._representation_target_subspace_contract, internal) ==
-                  Base.invokelatest(solver._representation_target_subspace_contract, restored)
+            if mode == :symmetry_adapted
+                @test Base.invokelatest(
+                    solver.validate_persisted_target_subspace_contract,
+                    internal.conventions;
+                    require_mask_definitions = false,
+                ) == Base.invokelatest(
+                    solver.validate_persisted_target_subspace_contract,
+                    restored.conventions;
+                    require_mask_definitions = false,
+                )
+            end
             run_config = modified_wannierization_config(
                 fixture.config;
                 construction_policy = :standard,
@@ -270,14 +279,14 @@ end kpoints
             )
             @test wf._effective_wannierization_algorithms(run_config) ==
                   wf._effective_wannierization_algorithms(internal_config)
-            public_result = wf._solve_symmetry_adapted_wannierization(
+            public_result = wf._solve_wannierization_config(
                 run_config,
                 restored,
                 fixture.eig,
                 fixture.mmn,
                 fixture.plan,
             )
-            internal_result = wf._solve_symmetry_adapted_wannierization(
+            internal_result = wf._solve_wannierization_config(
                 internal_config,
                 internal,
                 fixture.eig,
@@ -309,7 +318,7 @@ end kpoints
                     ((run_config, restored), (internal_config, internal))
                     policy_config =
                         modified_wannierization_config(base_config; compatibility_policy = policy)
-                    outcome = wf._solve_symmetry_adapted_wannierization(
+                    outcome = wf._solve_wannierization_config(
                         policy_config,
                         representation,
                         fixture.eig,
@@ -340,7 +349,7 @@ end kpoints
                 damaged = Dict(restored.conventions)
                 damaged[key] = value
                 invalid = band_downstream_contract_copy(restored, "1.0"; conventions = damaged)
-                @test_throws ArgumentError wf._solve_symmetry_adapted_wannierization(
+                @test_throws ArgumentError wf._solve_wannierization_config(
                     run_config,
                     invalid,
                     fixture.eig,
@@ -378,11 +387,12 @@ end kpoints
                         candidate =
                             band_downstream_contract_copy(restored, version; conventions = damaged)
                         @test_throws ArgumentError Base.invokelatest(
-                            solver._representation_target_subspace_contract,
-                            candidate,
+                            solver.validate_persisted_target_subspace_contract,
+                            candidate.conventions;
+                            require_mask_definitions = false,
                         )
                         if version == "1.0"
-                            @test_throws ArgumentError wf._solve_symmetry_adapted_wannierization(
+                            @test_throws ArgumentError wf._solve_wannierization_config(
                                 run_config,
                                 candidate,
                                 fixture.eig,
@@ -473,7 +483,7 @@ end kpoints
                     band_representation = representation,
                     compatibility_policy = requested,
                 )
-                outcome = wf._solve_symmetry_adapted_wannierization(
+                outcome = wf._solve_wannierization_config(
                     config,
                     representation,
                     fixture.eig,

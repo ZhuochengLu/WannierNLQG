@@ -84,26 +84,64 @@ end
     @test_throws ErrorException CITestPlan.resolve_test_selection(
         Dict("WANNIERNLQG_TEST_MPI" => "1"),
     )
+
+    fast_readiness = CITestPlan.resolve_test_selection(
+        Dict("WANNIERNLQG_TEST_MODE" => "fast", "WANNIERNLQG_FAST_SHARD" => "readiness"),
+    )
+    @test fast_readiness.mode == "fast"
+    @test fast_readiness.shard == "readiness"
+
+    fast_shard = CITestPlan.resolve_test_selection(
+        Dict("WANNIERNLQG_TEST_MODE" => "fast", "WANNIERNLQG_FAST_SHARD" => "2/5"),
+    )
+    @test fast_shard.mode == "fast"
+    @test fast_shard.shard == "2/5"
+
+    for invalid_fast_shard in ("", "0/5", "6/5", "1/0", "unknown", "1/-2")
+        @test_throws ErrorException CITestPlan.resolve_test_selection(
+            Dict("WANNIERNLQG_TEST_MODE" => "fast", "WANNIERNLQG_FAST_SHARD" => invalid_fast_shard),
+        )
+    end
+    @test_throws ErrorException CITestPlan.resolve_test_selection(
+        Dict(
+            "WANNIERNLQG_TEST_MODE" => "full-shard",
+            "WANNIERNLQG_TEST_SHARD" => "wannier-core",
+            "WANNIERNLQG_FAST_SHARD" => "1/4",
+        ),
+    )
+    @test_throws ErrorException CITestPlan.resolve_test_selection(
+        Dict("WANNIERNLQG_TEST_MODE" => "mpi-only", "WANNIERNLQG_FAST_SHARD" => "readiness"),
+    )
 end
 
-@testset "Full shards and MPI-only retain the frozen scientific inventories" begin
+@testset "Full shards, Fast shards, and MPI-only retain complete disjoint inventories" begin
     @test CITestPlan.validate_ci_test_plan()
-    @test count(==("disk_bounded_gauge_unit.jl"), CITestPlan.FULL_ONLY_TEST_FILES) == 1
-    @test "disk_bounded_gauge_unit.jl" in CITestPlan.full_shard_files("scientific-contracts")
+    @test isempty(intersect(Set(CITestPlan.FAST_TEST_FILES), Set(CITestPlan.FULL_ONLY_TEST_FILES)))
+    @test CITestPlan.fast_shard_names(6) == ("readiness", "1/5", "2/5", "3/5", "4/5", "5/5")
+    @test isempty(CITestPlan.fast_shard_files("readiness"))
+    fast_shard_sets = [Set(CITestPlan.fast_shard_files("$(i)/5")) for i in 1:5]
+    @test reduce(union, fast_shard_sets) == Set(CITestPlan.FAST_TEST_FILES)
+    for left in eachindex(fast_shard_sets), right in (left + 1):length(fast_shard_sets)
+        @test isempty(intersect(fast_shard_sets[left], fast_shard_sets[right]))
+    end
+    for group in CITestPlan.FAST_SHARD_COUPLED_GROUPS
+        owners = [i for i in 1:5 if first(group) in fast_shard_sets[i]]
+        @test length(owners) == 1
+        shard_list = collect(CITestPlan.fast_shard_files("$(only(owners))/5"))
+        positions = [findfirst(==(f), shard_list) for f in group]
+        @test all(!isnothing, positions) && issorted(positions)
+    end
     shard_sets = [Set(CITestPlan.full_shard_files(name)) for name in CITestPlan.full_shard_names()]
     @test reduce(union, shard_sets) == Set(CITestPlan.FULL_ONLY_TEST_FILES)
     for left in eachindex(shard_sets), right in (left + 1):length(shard_sets)
         @test isempty(intersect(shard_sets[left], shard_sets[right]))
     end
     @test length(CITestPlan.MPI_GATE_NAMES) == 3
-    @test length(CITestPlan.MPI_TEST_FILES) == 11
+    @test length(CITestPlan.MPI_TEST_FILES) == 8
     @test CITestPlan.MPI_TEST_FILES == (
         "linear_orbital_parallel_unit.jl",
         "third_order_parallel_unit.jl",
         "mdrs_runtime_mpi_unit.jl",
-        "wannierization_raw_z_mpi_unit.jl",
-        "wannierization_u_localization_mpi_unit.jl",
-        "wannierization_workflow_mpi_unit.jl",
         "per_task_parallel_unit.jl",
         "band_structure_unit.jl",
         "nonorthogonal_adaptive_mpi_unit.jl",
@@ -119,6 +157,29 @@ end
     ])
     @test Set(CITestPlan.full_shard_auxiliary_files("scientific-contracts")) ==
           Set(["band_structure_unit.jl", "mpi_runtime_compiled_modules_full_unit.jl"])
+
+    # Reverse orphan guard: every test/*_unit.jl on disk must be declared or explicitly allowlisted.
+    declared_top = union(
+        Set(CITestPlan.FAST_TEST_FILES),
+        Set(CITestPlan.CI_CONTRACT_TEST_FILES),
+        Set(CITestPlan.FULL_ONLY_TEST_FILES),
+        Set(CITestPlan.MPI_TEST_FILES),
+        reduce(
+            union,
+            (Set(files) for (_, files) in CITestPlan.FULL_AUXILIARY_TESTS);
+            init = Set{String}(),
+        ),
+    )
+    disk_units = filter(name -> endswith(name, "_unit.jl"), readdir(@__DIR__))
+    @test CITestPlan._validate_disk_unit_test_inventory(disk_units, declared_top)
+    @test_throws ErrorException CITestPlan._validate_disk_unit_test_inventory(
+        vcat(disk_units, ["unregistered_orphan_unit.jl"]),
+        declared_top,
+    )
+    @test_throws ErrorException CITestPlan._validate_disk_unit_test_inventory(
+        filter(!=(first(CITestPlan.STANDALONE_PROBE_UNIT_TEST_FILES)), disk_units),
+        declared_top,
+    )
 end
 
 # Publication tooling belongs only to the shard that renders figures.
@@ -217,6 +278,8 @@ end
 @testset "local suite scheduler preserves failure and resource contracts" begin
     command = `python3 $(joinpath(@__DIR__, "run_tests_unit.py"))`
     @test success(Base.run(ignorestatus(addenv(command, "PYTHONDONTWRITEBYTECODE" => "1"))))
+    sharding_cmd = `python3 $(joinpath(@__DIR__, "run_tests_unit.py")) FastShardingTests`
+    @test success(Base.run(ignorestatus(addenv(sharding_cmd, "PYTHONDONTWRITEBYTECODE" => "1"))))
 end
 
 isdefined(@__MODULE__, :ReadinessGateRunner) ||

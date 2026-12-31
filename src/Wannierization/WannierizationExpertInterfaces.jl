@@ -1,4 +1,177 @@
 """
+    construct_wannier_functions_fast(; win_file, eig_file, mmn_file, amn_file, output_dir, ...)
+
+Run the opt-in ordinary or magnetic SAWF localization engine. Return accepted
+Bloch frames, Cartesian centers and spreads, real-space operators and phase timings.
+Optional dis_win_min/max, dis_froz_min/max and dis_mix_ratio override WIN windows
+and Z-field damping; omitted frozen bounds define an empty window in WIN input.
+Ordinary mode requires num_bands >= num_wann. Magnetic SAWF is selected by
+site_symmetry or any symmetry keyword and requires band_representation plus
+symmetry_plan or projection_basis, with star-constant closed outer/frozen windows.
+The projection basis supplies initial Cartesian centers and builds an omitted symmetry_plan.
+symmetry_tolerance = 1e-8 validates representations; covariance_tolerance = 1e-9
+certifies frame covariance. Results include max_frame_covariance_error;
+qualification checkpoints are accepted terminal states and are not restart eligible.
+"""
+function construct_wannier_functions_fast(;
+    win_file::AbstractString,
+    eig_file::AbstractString,
+    mmn_file::AbstractString,
+    amn_file::AbstractString,
+    output_dir::AbstractString,
+    case_name::AbstractString = "case",
+    purpose::Symbol = :performance,
+    band_representation::Union{Nothing, SymmetryFoundation.BandRepresentation} = nothing,
+    symmetry_plan::Union{Nothing, SymmetryFoundation.WannierSymmetryPlan} = nothing,
+    projection_basis::Union{Nothing, WannierProjection.WannierProjectionBasis} = nothing,
+    num_iter::Union{Nothing, Integer} = nothing,
+    conv_tol::Union{Nothing, Real} = nothing,
+    conv_window::Union{Nothing, Integer} = nothing,
+    dis_num_iter::Union{Nothing, Integer} = nothing,
+    dis_conv_tol::Union{Nothing, Real} = nothing,
+    dis_conv_window::Union{Nothing, Integer} = nothing,
+    dis_win_min::Union{Nothing, Real} = nothing,
+    dis_win_max::Union{Nothing, Real} = nothing,
+    dis_froz_min::Union{Nothing, Real} = nothing,
+    dis_froz_max::Union{Nothing, Real} = nothing,
+    dis_proj_min::Union{Nothing, Real} = nothing,
+    dis_proj_max::Union{Nothing, Real} = nothing,
+    dis_proj_auto::Bool = false,
+    dis_mix_ratio::Union{Nothing, Real} = nothing,
+    u_optimizer::Symbol = :fletcher_reeves,
+    lbfgs_memory::Integer = 15,
+    symmetry_tolerance::Real = 1.0e-8,
+    covariance_tolerance::Real = 1.0e-9,
+    clean_window_sewing::Bool = false,
+    window_sewing_clean_tolerance::Real = 1.0e-4,
+    wigner_seitz_tolerance::Real = 1.0e-5,
+    wigner_seitz_search_size::Integer = 3,
+    write_model_h5::Bool = true,
+    write_summary_json::Bool = true,
+)
+    if purpose === :performance
+        package =
+            Base.PkgId(Base.UUID("e78e89e8-ec00-4a3f-bcfc-afabea16bd96"), "WannierNLQGWannier")
+        loaded = get(Base.loaded_modules, package, nothing)
+        engine = loaded === nothing ? Base.require(package) : loaded
+        if loaded === nothing
+            implementation =
+                Base.invokelatest(getproperty, engine, :construct_wannier_functions_fast)
+            return Base.invokelatest(
+                implementation;
+                win_file,
+                eig_file,
+                mmn_file,
+                amn_file,
+                output_dir,
+                case_name,
+                purpose,
+                band_representation,
+                symmetry_plan,
+                projection_basis,
+                num_iter,
+                conv_tol,
+                conv_window,
+                dis_num_iter,
+                dis_conv_tol,
+                dis_conv_window,
+                dis_win_min,
+                dis_win_max,
+                dis_froz_min,
+                dis_froz_max,
+                dis_proj_min,
+                dis_proj_max,
+                dis_proj_auto,
+                dis_mix_ratio,
+                u_optimizer,
+                lbfgs_memory,
+                symmetry_tolerance,
+                covariance_tolerance,
+                clean_window_sewing,
+                window_sewing_clean_tolerance,
+                wigner_seitz_tolerance,
+                wigner_seitz_search_size,
+                write_model_h5,
+                write_summary_json,
+            )
+        end
+        return engine.construct_wannier_functions_fast(;
+            win_file,
+            eig_file,
+            mmn_file,
+            amn_file,
+            output_dir,
+            case_name,
+            purpose,
+            band_representation,
+            symmetry_plan,
+            projection_basis,
+            num_iter,
+            conv_tol,
+            conv_window,
+            dis_num_iter,
+            dis_conv_tol,
+            dis_conv_window,
+            dis_win_min,
+            dis_win_max,
+            dis_froz_min,
+            dis_froz_max,
+            dis_proj_min,
+            dis_proj_max,
+            dis_proj_auto,
+            dis_mix_ratio,
+            u_optimizer,
+            lbfgs_memory,
+            symmetry_tolerance,
+            covariance_tolerance,
+            clean_window_sewing,
+            window_sewing_clean_tolerance,
+            wigner_seitz_tolerance,
+            wigner_seitz_search_size,
+            write_model_h5,
+            write_summary_json,
+        )
+    end
+    return _call_wannierization_extension(
+        :construct_wannier_functions_fast;
+        win_file,
+        eig_file,
+        mmn_file,
+        amn_file,
+        output_dir,
+        case_name,
+        purpose,
+        band_representation,
+        symmetry_plan,
+        projection_basis,
+        num_iter,
+        conv_tol,
+        conv_window,
+        dis_num_iter,
+        dis_conv_tol,
+        dis_conv_window,
+        dis_win_min,
+        dis_win_max,
+        dis_froz_min,
+        dis_froz_max,
+        dis_proj_min,
+        dis_proj_max,
+        dis_proj_auto,
+        dis_mix_ratio,
+        u_optimizer,
+        lbfgs_memory,
+        symmetry_tolerance,
+        covariance_tolerance,
+        clean_window_sewing,
+        window_sewing_clean_tolerance,
+        wigner_seitz_tolerance,
+        wigner_seitz_search_size,
+        write_model_h5,
+        write_summary_json,
+    )
+end
+
+"""
     construct_wannier_functions(config)
 
 Build or read the native band representation, run the configured ordinary or
@@ -6,13 +179,24 @@ symmetry-adapted solver, and atomically persist requested HDF5/TB artifacts. The
 checkpoint path is stable across terminal statuses; convergence and production
 eligibility remain explicit file metadata.
 """
-function construct_wannier_functions(config::WannierizationConfig; run_record = nothing)
+function construct_wannier_functions(
+    config::WannierizationConfig;
+    run_record = nothing,
+    clean_window_sewing::Bool = false,
+    window_sewing_clean_tolerance::Real = 1.0e-4,
+)
     # Symmetry-adapted solve needs this backend. Activate it before crossing the
     # existing latest-world call boundary, avoiding invalidation inside the solver.
     if config.input.wannierization_mode === :symmetry_adapted
         Base.require(Base.PkgId(Base.UUID("f761d5c5-86db-4880-b97f-9680a7cccfb5"), "Spglib"))
     end
-    return _call_wannierization_extension(:construct_wannier_functions, config; run_record)
+    return _call_wannierization_extension(
+        :construct_wannier_functions,
+        config;
+        run_record,
+        clean_window_sewing,
+        window_sewing_clean_tolerance,
+    )
 end
 
 """
@@ -20,19 +204,22 @@ end
 
 Start a new ordinary optimizer trajectory from a complete, source-validated native
 matrix input record. This is not a solver restart. The original native provider,
-PAW data, source definitions and initialization policy remain in force. All MPI
-ranks must enter this collective API with the same configuration and record.
+PAW data, source definitions and initialization policy remain in force.
 """
 function construct_wannier_functions_with_native_inputs(
     config::WannierizationConfig,
     reference;
     run_record = nothing,
+    clean_window_sewing::Bool = false,
+    window_sewing_clean_tolerance::Real = 1.0e-4,
 )
     return _call_wannierization_extension(
         :construct_wannier_functions_with_native_inputs,
         config,
         reference;
         run_record,
+        clean_window_sewing,
+        window_sewing_clean_tolerance,
     )
 end
 
@@ -146,24 +333,6 @@ function prepare_band_representation(config::BandRepresentationPreparationConfig
 end
 
 """
-    prepare_symmetry_covariant_wavefunctions(config)
-
-Construct and seal a PAW-S-orthogonal k-star gauge before band sewing. The
-routine uses a bounded adjacent-band workspace, Reynolds-averages the pulled-
-back native Hamiltonian (including antiunitary conjugation), rediagonalizes it,
-and transports the retained frame from one representative to every star point.
-It is independently restartable and never enters the SAWF Z/U solver.
-"""
-function prepare_symmetry_covariant_wavefunctions(
-    config::SymmetryCovariantWavefunctionPreparationConfig,
-)
-    if config.wavefunction_gauge_backend isa StarCovariantPAWGauge
-        Base.require(Base.PkgId(Base.UUID("f761d5c5-86db-4880-b97f-9680a7cccfb5"), "Spglib"))
-    end
-    return _call_wannierization_extension(:prepare_symmetry_covariant_wavefunctions, config)
-end
-
-"""
     prepare_paw_scdm_input_artifact(gauge_hdf5, representation_hdf5, output_hdf5; num_wannier)
 
 Read a qualified augmentation-aware gauge capsule and strict representation,
@@ -203,32 +372,6 @@ end
 function read_paw_scdm_input_artifact(filename::AbstractString)
     isempty(strip(filename)) && throw(ArgumentError("filename must not be empty"))
     return _call_wannierization_extension(:read_paw_scdm_input_artifact, filename)
-end
-
-"""
-    audit_paw_block_partitions(config)
-
-Inventory every above-threshold physical PAW sewing edge and evaluate the
-declared fixed-gap lanes without sealing a gauge or entering SAWF.  The HDF5,
-CSV, and JSON outputs are standard and bind the same source identities
-used by strict wavefunction preparation.
-"""
-function audit_paw_block_partitions(config::PAWBlockPartitionAuditConfig)
-    isempty(strip(config.output_hdf5)) && throw(ArgumentError("output_hdf5 must not be empty"))
-    isempty(strip(config.output_csv)) && throw(ArgumentError("output_csv must not be empty"))
-    isempty(strip(config.output_json)) && throw(ArgumentError("output_json must not be empty"))
-    config.target_band_count >= 0 || throw(ArgumentError("target_band_count must be nonnegative"))
-    config.symmetry_tolerance > 0.0 && isfinite(config.symmetry_tolerance) ||
-        throw(ArgumentError("symmetry_tolerance must be positive and finite"))
-    isempty(config.fixed_gap_scan_ev) && throw(ArgumentError("fixed_gap_scan_ev must not be empty"))
-    issorted(config.fixed_gap_scan_ev) || throw(ArgumentError("fixed_gap_scan_ev must be sorted"))
-    all(value -> isfinite(value) && value > 0.0, config.fixed_gap_scan_ev) ||
-        throw(ArgumentError("fixed_gap_scan_ev values must be positive and finite"))
-    # Resolve the required symmetry backend through its public provenance API
-    # before entering the cached audit implementation. Dependency initialization
-    # stays inside this call without referencing another module's private loader.
-    SymmetryFoundation.symmetry_detection_backend_provenance()
-    return _call_wannierization_extension(:audit_paw_block_partitions, config)
 end
 
 """
@@ -358,6 +501,7 @@ function generate_qe_paw_spn(
     overwrite::Bool = false,
     max_cached_wavefunction_kpoints::Int = 8,
     execution::WavefunctionPreparationExecutionConfig = WavefunctionPreparationExecutionConfig(),
+    target_contract = nothing,
 )
     isempty(strip(topology_file)) && throw(ArgumentError("topology_file must not be empty"))
     isempty(strip(output_spn_file)) && throw(ArgumentError("output_spn_file must not be empty"))
@@ -375,6 +519,7 @@ function generate_qe_paw_spn(
         overwrite,
         max_cached_wavefunction_kpoints,
         execution,
+        target_contract,
     )
 end
 
@@ -404,32 +549,6 @@ function generate_qe_paw_matrix_elements(
         oracle_amn_file,
         require_oracle,
         thresholds,
-    )
-end
-
-"""
-    generate_symmetry_completed_qe_paw_matrix_elements(source, gauge_hdf5, nnkp_file; ...)
-
-Generate QE PAW-aware MMN/AMN directly from a sealed star-covariant gauge and
-qualify them against the independent raw-parent rectangular-rotation identity.
-NNKP contributes topology and trial projections, but not the completed band gauge.
-"""
-function generate_symmetry_completed_qe_paw_matrix_elements(
-    source::SymmetryFoundation.QuantumEspressoWavefunctionSource,
-    gauge_hdf5::AbstractString,
-    nnkp_file::AbstractString;
-    artifact_dir::AbstractString,
-    thresholds::QEPAWParityThresholds = QEPAWParityThresholds(),
-    qualification_mode::Symbol = :standard,
-)
-    return _call_wannierization_extension(
-        :generate_symmetry_completed_qe_paw_matrix_elements,
-        source,
-        gauge_hdf5,
-        nnkp_file;
-        artifact_dir,
-        thresholds,
-        qualification_mode,
     )
 end
 
@@ -529,24 +648,6 @@ function write_wannierization_checkpoint_hdf5(
     )
 end
 
-"""Write the independent schema-1.0 U-convergence diagnostic stream."""
-function write_wannierization_u_convergence_diagnostics_hdf5(
-    filename::AbstractString,
-    records::AbstractVector,
-    ibz_frame_snapshots::AbstractVector,
-    irreducible_indices::AbstractVector{<:Integer};
-    metadata::AbstractDict = Dict{String, String}(),
-)
-    return _call_wannierization_extension(
-        :write_wannierization_u_convergence_diagnostics_hdf5,
-        filename,
-        records,
-        ibz_frame_snapshots,
-        irreducible_indices;
-        metadata,
-    )
-end
-
 """
 Build the Hamiltonian/position tight-binding boundary product from a completed
 Wannierization result and explicit EIG/MMN inputs. The solver itself never implicitly
@@ -601,67 +702,8 @@ function validate_band_representation_compatibility(arguments...; keywords...)
     )
 end
 
-"""Classify a sealed Wannierization U-periodicity diagnostic through the extension."""
-function classify_wannierization_u_periodicity(arguments...; keywords...)
-    return _call_wannierization_extension(
-        :classify_wannierization_u_periodicity,
-        arguments...;
-        keywords...,
-    )
-end
-
-"""Return the digest of the extension-owned frozen SMV--FR audit contract."""
-function smv_fletcher_reeves_two_stage_audit_contract_sha256(arguments...; keywords...)
-    return _call_wannierization_extension(
-        :smv_fletcher_reeves_two_stage_audit_contract_sha256,
-        arguments...;
-        keywords...,
-    )
-end
-
-"""Audit optional SMV--FR evidence without changing solver eligibility."""
-function smv_fletcher_reeves_two_stage_audit(arguments...; keywords...)
-    return _call_wannierization_extension(
-        :smv_fletcher_reeves_two_stage_audit,
-        arguments...;
-        keywords...,
-    )
-end
-
 # Static private expert-test and script bridges. Implementations and numerical state
 # remain exclusively in WannierNLQGWannierizationExt; only reachable callers are retained.
-
-"""Forward `_accepted_unitary_displacement` to the active Wannierization extension."""
-function _accepted_unitary_displacement(arguments...; keywords...)
-    return _call_wannierization_extension(
-        :_accepted_unitary_displacement,
-        arguments...;
-        keywords...,
-    )
-end
-
-"""Forward `_amn_target_qualification_metrics` to the active Wannierization extension."""
-function _amn_target_qualification_metrics(arguments...; keywords...)
-    return _call_wannierization_extension(
-        :_amn_target_qualification_metrics,
-        arguments...;
-        keywords...,
-    )
-end
-
-"""Forward `_backtracking_step_scale` to the active Wannierization extension."""
-function _backtracking_step_scale(arguments...; keywords...)
-    return _call_wannierization_extension(:_backtracking_step_scale, arguments...; keywords...)
-end
-
-"""Forward `_best_fletcher_reeves_finite_descent` to the active Wannierization extension."""
-function _best_fletcher_reeves_finite_descent(arguments...; keywords...)
-    return _call_wannierization_extension(
-        :_best_fletcher_reeves_finite_descent,
-        arguments...;
-        keywords...,
-    )
-end
 
 """Forward `_block_alignment_unitary` to the active Wannierization extension."""
 function _block_alignment_unitary(arguments...; keywords...)
@@ -672,38 +714,6 @@ end
 function _build_representation_product_table(arguments...; keywords...)
     return _call_wannierization_extension(
         :_build_representation_product_table,
-        arguments...;
-        keywords...,
-    )
-end
-
-"""Forward `_build_target_symmetry_tangent_plans` to the active Wannierization extension."""
-function _build_target_symmetry_tangent_plans(arguments...; keywords...)
-    return _call_wannierization_extension(
-        :_build_target_symmetry_tangent_plans,
-        arguments...;
-        keywords...,
-    )
-end
-
-"""Forward `_candidate_invariant_failure` to the active Wannierization extension."""
-function _candidate_invariant_failure(arguments...; keywords...)
-    return _call_wannierization_extension(:_candidate_invariant_failure, arguments...; keywords...)
-end
-
-"""Forward `_candidate_invariant_residuals` to the active Wannierization extension."""
-function _candidate_invariant_residuals(arguments...; keywords...)
-    return _call_wannierization_extension(
-        :_candidate_invariant_residuals,
-        arguments...;
-        keywords...,
-    )
-end
-
-"""Forward `_centers_spreads_and_directions` to the active Wannierization extension."""
-function _centers_spreads_and_directions(arguments...; keywords...)
-    return _call_wannierization_extension(
-        :_centers_spreads_and_directions,
         arguments...;
         keywords...,
     )
@@ -728,41 +738,9 @@ function _compare_wannier_projectors(arguments...; keywords...)
     return _call_wannierization_extension(:_compare_wannier_projectors, arguments...; keywords...)
 end
 
-"""Forward `_complete_selected_subspace_star` to the active Wannierization extension."""
-function _complete_selected_subspace_star(arguments...; keywords...)
-    return _call_wannierization_extension(
-        :_complete_selected_subspace_star,
-        arguments...;
-        keywords...,
-    )
-end
-
 """Forward `_complete_window_indices` to the active Wannierization extension."""
 function _complete_window_indices(arguments...; keywords...)
     return _call_wannierization_extension(:_complete_window_indices, arguments...; keywords...)
-end
-
-"""Forward `_corepresentation_aware_maximum_subspace_result` to the active Wannierization extension."""
-function _corepresentation_aware_maximum_subspace_result(arguments...; keywords...)
-    return _call_wannierization_extension(
-        :_corepresentation_aware_maximum_subspace_result,
-        arguments...;
-        keywords...,
-    )
-end
-
-"""Forward `_deterministic_sealed_subspace_perturbation` to the active Wannierization extension."""
-function _deterministic_sealed_subspace_perturbation(arguments...; keywords...)
-    return _call_wannierization_extension(
-        :_deterministic_sealed_subspace_perturbation,
-        arguments...;
-        keywords...,
-    )
-end
-
-"""Forward `_disentanglement_candidate` to the active Wannierization extension."""
-function _disentanglement_candidate(arguments...; keywords...)
-    return _call_wannierization_extension(:_disentanglement_candidate, arguments...; keywords...)
 end
 
 """Forward `_effective_wannierization_algorithms` to the active Wannierization extension."""
@@ -783,71 +761,14 @@ function _effective_wannierization_mode(arguments...; keywords...)
     )
 end
 
-"""Forward `_evaluate_full_mesh_centers_spreads_and_directions` to the active Wannierization extension."""
-function _evaluate_full_mesh_centers_spreads_and_directions(arguments...; keywords...)
-    return _call_wannierization_extension(
-        :_evaluate_full_mesh_centers_spreads_and_directions,
-        arguments...;
-        keywords...,
-    )
-end
-
-"""Forward `_evaluate_mv_localization` to the active Wannierization extension."""
-function _evaluate_mv_localization(arguments...; keywords...)
-    return _call_wannierization_extension(:_evaluate_mv_localization, arguments...; keywords...)
-end
-
-"""Forward `_expand_ibz_frames` to the active Wannierization extension."""
-function _expand_ibz_frames(arguments...; keywords...)
-    return _call_wannierization_extension(:_expand_ibz_frames, arguments...; keywords...)
-end
-
-"""Forward `_expand_ibz_target_tangents` to the active Wannierization extension."""
-function _expand_ibz_target_tangents(arguments...; keywords...)
-    return _call_wannierization_extension(:_expand_ibz_target_tangents, arguments...; keywords...)
-end
-
 """Forward `_finite_difference_weights` to the active Wannierization extension."""
 function _finite_difference_weights(arguments...; keywords...)
     return _call_wannierization_extension(:_finite_difference_weights, arguments...; keywords...)
 end
 
-"""Forward `_fixed_subspace_projector_drift_tolerance` to the active Wannierization extension."""
-function _fixed_subspace_projector_drift_tolerance(arguments...; keywords...)
-    return _call_wannierization_extension(
-        :_fixed_subspace_projector_drift_tolerance,
-        arguments...;
-        keywords...,
-    )
-end
-
-"""Forward `_frame_geodesic_distance` to the active Wannierization extension."""
-function _frame_geodesic_distance(arguments...; keywords...)
-    return _call_wannierization_extension(:_frame_geodesic_distance, arguments...; keywords...)
-end
-
-"""Forward `_frozen_indices` to the active Wannierization extension."""
-function _frozen_indices(arguments...; keywords...)
-    return _call_wannierization_extension(:_frozen_indices, arguments...; keywords...)
-end
-
-"""Forward `_frozen_target_embedding` to the active Wannierization extension."""
-function _frozen_target_embedding(arguments...; keywords...)
-    return _call_wannierization_extension(:_frozen_target_embedding, arguments...; keywords...)
-end
-
 """Forward `_gauge_transform_sewing` to the active Wannierization extension."""
 function _gauge_transform_sewing(arguments...; keywords...)
     return _call_wannierization_extension(:_gauge_transform_sewing, arguments...; keywords...)
-end
-
-"""Forward `_global_permutation_phase_diagnostic` to the active Wannierization extension."""
-function _global_permutation_phase_diagnostic(arguments...; keywords...)
-    return _call_wannierization_extension(
-        :_global_permutation_phase_diagnostic,
-        arguments...;
-        keywords...,
-    )
 end
 
 """Forward `_group_law_combination_index` to the active Wannierization extension."""
@@ -860,236 +781,15 @@ function _hungarian_maximum_assignment(arguments...; keywords...)
     return _call_wannierization_extension(:_hungarian_maximum_assignment, arguments...; keywords...)
 end
 
-"""Forward `_initial_frames` to the active Wannierization extension."""
-function _initial_frames(arguments...; keywords...)
-    return _call_wannierization_extension(:_initial_frames, arguments...; keywords...)
-end
-
-"""Forward `_initial_frames_with_diagnostics` to the active Wannierization extension."""
-function _initial_frames_with_diagnostics(arguments...; keywords...)
-    return _call_wannierization_extension(
-        :_initial_frames_with_diagnostics,
-        arguments...;
-        keywords...,
-    )
-end
-
-"""Forward `_initial_wannier_centers` to the active Wannierization extension."""
-function _initial_wannier_centers(arguments...; keywords...)
-    return _call_wannierization_extension(:_initial_wannier_centers, arguments...; keywords...)
-end
-
-"""Forward `_is_complete_outer_space` to the active Wannierization extension."""
-function _is_complete_outer_space(arguments...; keywords...)
-    return _call_wannierization_extension(:_is_complete_outer_space, arguments...; keywords...)
-end
-
-"""Forward `_legacy_initial_frames` to the active Wannierization extension."""
-function _legacy_initial_frames(arguments...; keywords...)
-    return _call_wannierization_extension(:_legacy_initial_frames, arguments...; keywords...)
-end
-
-"""Forward `_localization_backtracking_limit` to the active Wannierization extension."""
-function _localization_backtracking_limit(arguments...; keywords...)
-    return _call_wannierization_extension(
-        :_localization_backtracking_limit,
-        arguments...;
-        keywords...,
-    )
-end
-
-"""Forward `_localization_directional_derivative` to the active Wannierization extension."""
-function _localization_directional_derivative(arguments...; keywords...)
-    return _call_wannierization_extension(
-        :_localization_directional_derivative,
-        arguments...;
-        keywords...,
-    )
-end
-
-"""Forward `_localization_objective_accepts` to the active Wannierization extension."""
-function _localization_objective_accepts(arguments...; keywords...)
-    return _call_wannierization_extension(
-        :_localization_objective_accepts,
-        arguments...;
-        keywords...,
-    )
-end
-
-"""Forward `_localization_svd_polar` to the active Wannierization extension."""
-function _localization_svd_polar(arguments...; keywords...)
-    return _call_wannierization_extension(:_localization_svd_polar, arguments...; keywords...)
-end
-
-"""Forward `_localization_sweep_entry_count` to the active Wannierization extension."""
-function _localization_sweep_entry_count(arguments...; keywords...)
-    return _call_wannierization_extension(
-        :_localization_sweep_entry_count,
-        arguments...;
-        keywords...,
-    )
-end
-
 """Forward `_match_symmetry_operations` to the active Wannierization extension."""
 function _match_symmetry_operations(arguments...; keywords...)
     return _call_wannierization_extension(:_match_symmetry_operations, arguments...; keywords...)
-end
-
-"""Forward `_maximum_projector_covariance_error` to the active Wannierization extension."""
-function _maximum_projector_covariance_error(arguments...; keywords...)
-    return _call_wannierization_extension(
-        :_maximum_projector_covariance_error,
-        arguments...;
-        keywords...,
-    )
-end
-
-"""Forward `_maximum_projector_drift` to the active Wannierization extension."""
-function _maximum_projector_drift(arguments...; keywords...)
-    return _call_wannierization_extension(:_maximum_projector_drift, arguments...; keywords...)
-end
-
-"""Forward `_maximum_projector_step` to the active Wannierization extension."""
-function _maximum_projector_step(arguments...; keywords...)
-    return _call_wannierization_extension(:_maximum_projector_step, arguments...; keywords...)
-end
-
-"""Forward `_maximum_subspace` to the active Wannierization extension."""
-function _maximum_subspace(arguments...; keywords...)
-    return _call_wannierization_extension(:_maximum_subspace, arguments...; keywords...)
-end
-
-"""Forward `_maximum_subspace_result` to the active Wannierization extension."""
-function _maximum_subspace_result(arguments...; keywords...)
-    return _call_wannierization_extension(:_maximum_subspace_result, arguments...; keywords...)
-end
-
-"""Forward `_maximum_target_frame_symmetry_error` to the active Wannierization extension."""
-function _maximum_target_frame_symmetry_error(arguments...; keywords...)
-    return _call_wannierization_extension(
-        :_maximum_target_frame_symmetry_error,
-        arguments...;
-        keywords...,
-    )
-end
-
-"""Forward `_mesh_neighbor_displacement` to the active Wannierization extension."""
-function _mesh_neighbor_displacement(arguments...; keywords...)
-    return _call_wannierization_extension(:_mesh_neighbor_displacement, arguments...; keywords...)
-end
-
-"""Forward `_minimum_diagonal_phase_margin` to the active Wannierization extension."""
-function _minimum_diagonal_phase_margin(arguments...; keywords...)
-    return _call_wannierization_extension(
-        :_minimum_diagonal_phase_margin,
-        arguments...;
-        keywords...,
-    )
-end
-
-"""Forward `_minimum_norm_clarke_combination` to the active Wannierization extension."""
-function _minimum_norm_clarke_combination(arguments...; keywords...)
-    return _call_wannierization_extension(
-        :_minimum_norm_clarke_combination,
-        arguments...;
-        keywords...,
-    )
-end
-
-"""Forward `_minimum_z_boundary_gap` to the active Wannierization extension."""
-function _minimum_z_boundary_gap(arguments...; keywords...)
-    return _call_wannierization_extension(:_minimum_z_boundary_gap, arguments...; keywords...)
-end
-
-"""Forward `_mix_unitaries` to the active Wannierization extension."""
-function _mix_unitaries(arguments...; keywords...)
-    return _call_wannierization_extension(:_mix_unitaries, arguments...; keywords...)
-end
-
-"""Forward `_mix_z_fields` to the active Wannierization extension."""
-function _mix_z_fields(arguments...; keywords...)
-    return _call_wannierization_extension(:_mix_z_fields, arguments...; keywords...)
-end
-
-"""Forward `_mv_centered_full_mesh_centers_spreads_and_directions` to the active Wannierization extension."""
-function _mv_centered_full_mesh_centers_spreads_and_directions(arguments...; keywords...)
-    return _call_wannierization_extension(
-        :_mv_centered_full_mesh_centers_spreads_and_directions,
-        arguments...;
-        keywords...,
-    )
-end
-
-"""Forward `_mv_centered_gradient_data` to the active Wannierization extension."""
-function _mv_centered_gradient_data(arguments...; keywords...)
-    return _call_wannierization_extension(:_mv_centered_gradient_data, arguments...; keywords...)
-end
-
-"""Forward `_mv_generalized_directional_derivative` to the active Wannierization extension."""
-function _mv_generalized_directional_derivative(arguments...; keywords...)
-    return _call_wannierization_extension(
-        :_mv_generalized_directional_derivative,
-        arguments...;
-        keywords...,
-    )
-end
-
-"""Forward `_mv_localization_phase` to the active Wannierization extension."""
-function _mv_localization_phase(arguments...; keywords...)
-    return _call_wannierization_extension(:_mv_localization_phase, arguments...; keywords...)
-end
-
-"""Forward `_mv_spread_gradient` to the active Wannierization extension."""
-function _mv_spread_gradient(arguments...; keywords...)
-    return _call_wannierization_extension(:_mv_spread_gradient, arguments...; keywords...)
-end
-
-"""Forward `_orthonormalize_columns` to the active Wannierization extension."""
-function _orthonormalize_columns(arguments...; keywords...)
-    return _call_wannierization_extension(:_orthonormalize_columns, arguments...; keywords...)
-end
-
-"""Forward `_orthonormalize_columns_result` to the active Wannierization extension."""
-function _orthonormalize_columns_result(arguments...; keywords...)
-    return _call_wannierization_extension(
-        :_orthonormalize_columns_result,
-        arguments...;
-        keywords...,
-    )
-end
-
-"""Forward `_pack_complex_real` to the active Wannierization extension."""
-function _pack_complex_real(arguments...; keywords...)
-    return _call_wannierization_extension(:_pack_complex_real, arguments...; keywords...)
 end
 
 """Forward `_paired_matrix_residual_metrics` to the active Wannierization extension."""
 function _paired_matrix_residual_metrics(arguments...; keywords...)
     return _call_wannierization_extension(
         :_paired_matrix_residual_metrics,
-        arguments...;
-        keywords...,
-    )
-end
-
-"""Forward `_polar_retracted_tangent_step` to the active Wannierization extension."""
-function _polar_retracted_tangent_step(arguments...; keywords...)
-    return _call_wannierization_extension(:_polar_retracted_tangent_step, arguments...; keywords...)
-end
-
-"""Forward `_polar_retraction_curve_velocity` to the active Wannierization extension."""
-function _polar_retraction_curve_velocity(arguments...; keywords...)
-    return _call_wannierization_extension(
-        :_polar_retraction_curve_velocity,
-        arguments...;
-        keywords...,
-    )
-end
-
-"""Forward `_project_target_symmetry_tangent` to the active Wannierization extension."""
-function _project_target_symmetry_tangent(arguments...; keywords...)
-    return _call_wannierization_extension(
-        :_project_target_symmetry_tangent,
         arguments...;
         keywords...,
     )
@@ -1104,118 +804,10 @@ function _projector_covariance_tolerance(arguments...; keywords...)
     )
 end
 
-"""Forward `_qualify_nonconverged_disentanglement_state` to the active Wannierization extension."""
-function _qualify_nonconverged_disentanglement_state(arguments...; keywords...)
-    return _call_wannierization_extension(
-        :_qualify_nonconverged_disentanglement_state,
-        arguments...;
-        keywords...,
-    )
-end
-
-"""Forward `_rank_gated_polar_columns` to the active Wannierization extension."""
-function _rank_gated_polar_columns(arguments...; keywords...)
-    return _call_wannierization_extension(:_rank_gated_polar_columns, arguments...; keywords...)
-end
-
-"""Forward `_rank_gated_svd_polar_columns` to the active Wannierization extension."""
-function _rank_gated_svd_polar_columns(arguments...; keywords...)
-    return _call_wannierization_extension(:_rank_gated_svd_polar_columns, arguments...; keywords...)
-end
-
-"""Forward `_raw_amn_localization_reference` to the active Wannierization extension."""
-function _raw_amn_localization_reference(arguments...; keywords...)
-    return _call_wannierization_extension(
-        :_raw_amn_localization_reference,
-        arguments...;
-        keywords...,
-    )
-end
-
-"""Forward `_raw_z_field` to the active Wannierization extension."""
-function _raw_z_field(arguments...; keywords...)
-    return _call_wannierization_extension(:_raw_z_field, arguments...; keywords...)
-end
-
-"""Forward `_record_terminal_state!` to the active Wannierization extension."""
-function _record_terminal_state!(arguments...; keywords...)
-    return _call_wannierization_extension(:_record_terminal_state!, arguments...; keywords...)
-end
-
-"""Forward `_reduce_full_star_hermitian_field` to the active Wannierization extension."""
-function _reduce_full_star_hermitian_field(arguments...; keywords...)
-    return _call_wannierization_extension(
-        :_reduce_full_star_hermitian_field,
-        arguments...;
-        keywords...,
-    )
-end
-
-"""Forward `_repair_expanded_frozen_frame` to the active Wannierization extension."""
-function _repair_expanded_frozen_frame(arguments...; keywords...)
-    return _call_wannierization_extension(:_repair_expanded_frozen_frame, arguments...; keywords...)
-end
-
 """Forward `_representation_static_definition` to the active Wannierization extension."""
 function _representation_static_definition(arguments...; keywords...)
     return _call_wannierization_extension(
         :_representation_static_definition,
-        arguments...;
-        keywords...,
-    )
-end
-
-"""Forward `_representation_target_subspace_contract` to the active Wannierization extension."""
-function _representation_target_subspace_contract(arguments...; keywords...)
-    return _call_wannierization_extension(
-        :_representation_target_subspace_contract,
-        arguments...;
-        keywords...,
-    )
-end
-
-"""Forward `_restart_config_repr` to the active Wannierization extension."""
-function _restart_config_repr(arguments...; keywords...)
-    return _call_wannierization_extension(:_restart_config_repr, arguments...; keywords...)
-end
-
-"""Forward `_restart_matrix_field` to the active Wannierization extension."""
-function _restart_matrix_field(arguments...; keywords...)
-    return _call_wannierization_extension(:_restart_matrix_field, arguments...; keywords...)
-end
-
-"""Forward `_restore_expanded_frames_to_subspaces` to the active Wannierization extension."""
-function _restore_expanded_frames_to_subspaces(arguments...; keywords...)
-    return _call_wannierization_extension(
-        :_restore_expanded_frames_to_subspaces,
-        arguments...;
-        keywords...,
-    )
-end
-
-"""Forward `_rotate_hermitian_field_entry` to the active Wannierization extension."""
-function _rotate_hermitian_field_entry(arguments...; keywords...)
-    return _call_wannierization_extension(:_rotate_hermitian_field_entry, arguments...; keywords...)
-end
-
-"""Forward `_rotate_localized_overlap_state` to the active Wannierization extension."""
-function _rotate_localized_overlap_state(arguments...; keywords...)
-    return _call_wannierization_extension(
-        :_rotate_localized_overlap_state,
-        arguments...;
-        keywords...,
-    )
-end
-
-"""Forward `_sealed_amn_polar` to the active Wannierization extension."""
-function _sealed_amn_polar(arguments...; keywords...)
-    return _call_wannierization_extension(:_sealed_amn_polar, arguments...; keywords...)
-end
-
-"""Forward `_select_wannierization_multistart` to the active Wannierization extension."""
-function _select_wannierization_multistart(arguments...; keywords...)
-    return _call_wannierization_extension(
-        :_select_wannierization_multistart,
         arguments...;
         keywords...,
     )
@@ -1226,13 +818,9 @@ function _sha256_file(arguments...; keywords...)
     return _call_wannierization_extension(:sha256_file, arguments...; keywords...)
 end
 
-"""Forward `_solve_symmetry_adapted_wannierization` to the active Wannierization extension."""
-function _solve_symmetry_adapted_wannierization(arguments...; keywords...)
-    return _call_wannierization_extension(
-        :_solve_symmetry_adapted_wannierization,
-        arguments...;
-        keywords...,
-    )
+"""Forward `_solve_wannierization_config` to the promoted WannierNLQGWannier engine."""
+function _solve_wannierization_config(arguments...; keywords...)
+    return _call_wannierization_extension(:_solve_wannierization_config, arguments...; keywords...)
 end
 
 """Forward `_stable_subspace_alignment` to the active Wannierization extension."""
@@ -1245,71 +833,15 @@ function _symmetry_constraints_applied(arguments...; keywords...)
     return _call_wannierization_extension(:_symmetry_constraints_applied, arguments...; keywords...)
 end
 
-"""Forward `_symmetry_projected_spread_gradient` to the active Wannierization extension."""
-function _symmetry_projected_spread_gradient(arguments...; keywords...)
-    return _call_wannierization_extension(
-        :_symmetry_projected_spread_gradient,
-        arguments...;
-        keywords...,
-    )
-end
-
 """Forward `_target_representation` to the active Wannierization extension."""
 function _target_representation(arguments...; keywords...)
     return _call_wannierization_extension(:_target_representation, arguments...; keywords...)
-end
-
-"""Forward `_target_symmetry_tangent_plan` to the active Wannierization extension."""
-function _target_symmetry_tangent_plan(arguments...; keywords...)
-    return _call_wannierization_extension(:_target_symmetry_tangent_plan, arguments...; keywords...)
-end
-
-"""Forward `_transport_selected_subspace_corepresentation` to the active Wannierization extension."""
-function _transport_selected_subspace_corepresentation(arguments...; keywords...)
-    return _call_wannierization_extension(
-        :_transport_selected_subspace_corepresentation,
-        arguments...;
-        keywords...,
-    )
-end
-
-"""Forward `_unitary_geodesic_plan` to the active Wannierization extension."""
-function _unitary_geodesic_plan(arguments...; keywords...)
-    return _call_wannierization_extension(:_unitary_geodesic_plan, arguments...; keywords...)
-end
-
-"""Forward `_unitary_geodesic_step` to the active Wannierization extension."""
-function _unitary_geodesic_step(arguments...; keywords...)
-    return _call_wannierization_extension(:_unitary_geodesic_step, arguments...; keywords...)
-end
-
-"""Forward `_unpack_complex_real` to the active Wannierization extension."""
-function _unpack_complex_real(arguments...; keywords...)
-    return _call_wannierization_extension(:_unpack_complex_real, arguments...; keywords...)
 end
 
 """Forward `_validate_band_representation_preparation_config` to the active Wannierization extension."""
 function _validate_band_representation_preparation_config(arguments...; keywords...)
     return _call_wannierization_extension(
         :_validate_band_representation_preparation_config,
-        arguments...;
-        keywords...,
-    )
-end
-
-"""Forward `_validate_hermitian_eigensystem` to the active Wannierization extension."""
-function _validate_hermitian_eigensystem(arguments...; keywords...)
-    return _call_wannierization_extension(
-        :_validate_hermitian_eigensystem,
-        arguments...;
-        keywords...,
-    )
-end
-
-"""Forward `_validate_symmetry_covariant_wavefunction_preparation_config` to the active Wannierization extension."""
-function _validate_symmetry_covariant_wavefunction_preparation_config(arguments...; keywords...)
-    return _call_wannierization_extension(
-        :_validate_symmetry_covariant_wavefunction_preparation_config,
         arguments...;
         keywords...,
     )
@@ -1333,224 +865,6 @@ function _validate_wannierization_config(arguments...; keywords...)
     )
 end
 
-"""Forward `_validated_hermitian_spectrum` to the active Wannierization extension."""
-function _validated_hermitian_spectrum(arguments...; keywords...)
-    return _call_wannierization_extension(:_validated_hermitian_spectrum, arguments...; keywords...)
-end
-
-"""Forward `_recursive_localization_amn_polar` to the active Wannierization extension."""
-function _recursive_localization_amn_polar(arguments...; keywords...)
-    return _call_wannierization_extension(
-        :_recursive_localization_amn_polar,
-        arguments...;
-        keywords...,
-    )
-end
-
-"""Forward `_recursive_localization_b_cartesian` to the active Wannierization extension."""
-function _recursive_localization_b_cartesian(arguments...; keywords...)
-    return _call_wannierization_extension(
-        :_recursive_localization_b_cartesian,
-        arguments...;
-        keywords...,
-    )
-end
-
-"""Forward `_recursive_localization_complex_exponential` to the active Wannierization extension."""
-function _recursive_localization_complex_exponential(arguments...; keywords...)
-    return _call_wannierization_extension(
-        :_recursive_localization_complex_exponential,
-        arguments...;
-        keywords...,
-    )
-end
-
-"""Forward `_recursive_localization_dis_project` to the active Wannierization extension."""
-function _recursive_localization_dis_project(arguments...; keywords...)
-    return _call_wannierization_extension(
-        :_recursive_localization_dis_project,
-        arguments...;
-        keywords...,
-    )
-end
-
-"""Forward `_recursive_localization_edge_b_cartesian` to the active Wannierization extension."""
-function _recursive_localization_edge_b_cartesian(arguments...; keywords...)
-    return _call_wannierization_extension(
-        :_recursive_localization_edge_b_cartesian,
-        arguments...;
-        keywords...,
-    )
-end
-
-"""Forward `_recursive_localization_finite_difference_weights` to the active Wannierization extension."""
-function _recursive_localization_finite_difference_weights(arguments...; keywords...)
-    return _call_wannierization_extension(
-        :_recursive_localization_finite_difference_weights,
-        arguments...;
-        keywords...,
-    )
-end
-
-"""Forward `_recursive_localization_ordered_column_conjugate_product` to the active Wannierization extension."""
-function _recursive_localization_ordered_column_conjugate_product(arguments...; keywords...)
-    return _call_wannierization_extension(
-        :_recursive_localization_ordered_column_conjugate_product,
-        arguments...;
-        keywords...,
-    )
-end
-
-"""Forward `_recursive_localization_ordered_column_division` to the active Wannierization extension."""
-function _recursive_localization_ordered_column_division(arguments...; keywords...)
-    return _call_wannierization_extension(
-        :_recursive_localization_ordered_column_division,
-        arguments...;
-        keywords...,
-    )
-end
-
-"""Forward `_recursive_localization_ordered_complex_product` to the active Wannierization extension."""
-function _recursive_localization_ordered_complex_product(arguments...; keywords...)
-    return _call_wannierization_extension(
-        :_recursive_localization_ordered_complex_product,
-        arguments...;
-        keywords...,
-    )
-end
-
-"""Forward `_recursive_localization_ordered_magnitude_squared` to the active Wannierization extension."""
-function _recursive_localization_ordered_magnitude_squared(arguments...; keywords...)
-    return _call_wannierization_extension(
-        :_recursive_localization_ordered_magnitude_squared,
-        arguments...;
-        keywords...,
-    )
-end
-
-"""Forward `_recursive_localization_ordered_phase_column_product` to the active Wannierization extension."""
-function _recursive_localization_ordered_phase_column_product(arguments...; keywords...)
-    return _call_wannierization_extension(
-        :_recursive_localization_ordered_phase_column_product,
-        arguments...;
-        keywords...,
-    )
-end
-
-"""Forward `_recursive_localization_ordered_scalar_magnitude_squared` to the active Wannierization extension."""
-function _recursive_localization_ordered_scalar_magnitude_squared(arguments...; keywords...)
-    return _call_wannierization_extension(
-        :_recursive_localization_ordered_scalar_magnitude_squared,
-        arguments...;
-        keywords...,
-    )
-end
-
-"""Forward `_recursive_localization_gradient_center_accumulate` to the active Wannierization extension."""
-function _recursive_localization_gradient_center_accumulate(arguments...; keywords...)
-    return _call_wannierization_extension(
-        :_recursive_localization_gradient_center_accumulate,
-        arguments...;
-        keywords...,
-    )
-end
-
-"""Forward `_recursive_localization_invariant_spread` to the active Wannierization extension."""
-function _recursive_localization_invariant_spread(arguments...; keywords...)
-    return _call_wannierization_extension(
-        :_recursive_localization_invariant_spread,
-        arguments...;
-        keywords...,
-    )
-end
-
-"""Forward `_recursive_localization_maximum_subspace_result` to the active Wannierization extension."""
-function _recursive_localization_maximum_subspace_result(arguments...; keywords...)
-    return _call_wannierization_extension(
-        :_recursive_localization_maximum_subspace_result,
-        arguments...;
-        keywords...,
-    )
-end
-
-"""Forward `_recursive_localization_objective_center_accumulate` to the active Wannierization extension."""
-function _recursive_localization_objective_center_accumulate(arguments...; keywords...)
-    return _call_wannierization_extension(
-        :_recursive_localization_objective_center_accumulate,
-        arguments...;
-        keywords...,
-    )
-end
-
-"""Forward `_recursive_localization_omega_d_accumulate` to the active Wannierization extension."""
-function _recursive_localization_omega_d_accumulate(arguments...; keywords...)
-    return _call_wannierization_extension(
-        :_recursive_localization_omega_d_accumulate,
-        arguments...;
-        keywords...,
-    )
-end
-
-"""Forward `_recursive_localization_optimal_step` to the active Wannierization extension."""
-function _recursive_localization_optimal_step(arguments...; keywords...)
-    return _call_wannierization_extension(
-        :_recursive_localization_optimal_step,
-        arguments...;
-        keywords...,
-    )
-end
-
-"""Forward `_recursive_localization_phase` to the active Wannierization extension."""
-function _recursive_localization_phase(arguments...; keywords...)
-    return _call_wannierization_extension(:_recursive_localization_phase, arguments...; keywords...)
-end
-
-"""Forward `_recursive_localization_search_direction` to the active Wannierization extension."""
-function _recursive_localization_search_direction(arguments...; keywords...)
-    return _call_wannierization_extension(
-        :_recursive_localization_search_direction,
-        arguments...;
-        keywords...,
-    )
-end
-
-"""Forward `_recursive_localization_unitary_step` to the active Wannierization extension."""
-function _recursive_localization_unitary_step(arguments...; keywords...)
-    return _call_wannierization_extension(
-        :_recursive_localization_unitary_step,
-        arguments...;
-        keywords...,
-    )
-end
-
-"""Forward `_recursive_localization_weight_total` to the active Wannierization extension."""
-function _recursive_localization_weight_total(arguments...; keywords...)
-    return _call_wannierization_extension(
-        :_recursive_localization_weight_total,
-        arguments...;
-        keywords...,
-    )
-end
-
-"""Forward `_recursive_localization_zdot` to the active Wannierization extension."""
-function _recursive_localization_zdot(arguments...; keywords...)
-    return _call_wannierization_extension(:_recursive_localization_zdot, arguments...; keywords...)
-end
-
-"""Forward `_recursive_localization_zgemm` to the active Wannierization extension."""
-function _recursive_localization_zgemm(arguments...; keywords...)
-    return _call_wannierization_extension(:_recursive_localization_zgemm, arguments...; keywords...)
-end
-
-"""Forward `_recursive_localization_zhpevx` to the active Wannierization extension."""
-function _recursive_localization_zhpevx(arguments...; keywords...)
-    return _call_wannierization_extension(
-        :_recursive_localization_zhpevx,
-        arguments...;
-        keywords...,
-    )
-end
-
 """Forward `_wannier_gauge_link_diagnostics` to the active Wannierization extension."""
 function _wannier_gauge_link_diagnostics(arguments...; keywords...)
     return _call_wannierization_extension(
@@ -1558,44 +872,6 @@ function _wannier_gauge_link_diagnostics(arguments...; keywords...)
         arguments...;
         keywords...,
     )
-end
-
-"""Forward `_mv_branch_orbit_definition` through the declared internal test bridge."""
-function _mv_branch_orbit_definition(arguments...; keywords...)
-    return _call_wannierization_extension(:_mv_branch_orbit_definition, arguments...; keywords...)
-end
-
-"""Forward `_u_branch_definition` through the declared internal test bridge."""
-function _u_branch_definition(arguments...; keywords...)
-    return _call_wannierization_extension(:_u_branch_definition, arguments...; keywords...)
-end
-
-"""Forward `_validate_u_branch_definition` through the declared internal test bridge."""
-function _validate_u_branch_definition(arguments...; keywords...)
-    return _call_wannierization_extension(:_validate_u_branch_definition, arguments...; keywords...)
-end
-
-"""Forward `_write_restart_branch_definition_hdf5` through the declared internal test bridge."""
-function _write_restart_branch_definition_hdf5(arguments...; keywords...)
-    return _call_wannierization_extension(
-        :_write_restart_branch_definition_hdf5,
-        arguments...;
-        keywords...,
-    )
-end
-
-"""Forward `_read_restart_branch_definition_hdf5` through the declared internal test bridge."""
-function _read_restart_branch_definition_hdf5(arguments...; keywords...)
-    return _call_wannierization_extension(
-        :_read_restart_branch_definition_hdf5,
-        arguments...;
-        keywords...,
-    )
-end
-
-"""Forward `_restart_input_definition` through the declared internal test bridge."""
-function _restart_input_definition(arguments...; keywords...)
-    return _call_wannierization_extension(:_restart_input_definition, arguments...; keywords...)
 end
 
 """Forward shared native publication through the internal test bridge."""
@@ -1653,14 +929,4 @@ constructor checks remain unchanged. This qualified port is not exported.
 """
 function reconfigure_wannierization(config::WannierizationConfig; keywords...)
     return _replace_wannierization_config(config; keywords...)
-end
-
-"""Read the existing WIN mesh for external input-format migration without solving.
-
-The extension owns the parser; the activation order, latest-world dispatch,
-returned values, and parser errors are retained at this non-exported boundary.
-"""
-function read_wannierization_win_mesh(filename::AbstractString)
-    extension, _ = _load_wannierization_extension!()
-    return Base.invokelatest(extension.SolverCheckpoint._read_wannierization_win_mesh, filename)
 end

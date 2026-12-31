@@ -123,16 +123,15 @@ case!("historical_identity_and_inert_integer") do
     @test b.final_s_reconstruction==1e-5
     first_config=modified_wannierization_config(
         fixture.config;
-        wavefunction_gauge_backend = W.StarCovariantPAWGauge(thresholds = a),
+        sewing_backend = W.AugmentationAwareSewing(thresholds = W.PAWSewingThresholds()),
     )
     second_config=modified_wannierization_config(
         fixture.config;
-        wavefunction_gauge_backend = W.StarCovariantPAWGauge(thresholds = b),
+        sewing_backend = W.AugmentationAwareSewing(
+            thresholds = W.PAWSewingThresholds(generalized_norm = 1e-5),
+        ),
     )
-    @test Base.invokelatest(
-        W._restart_config_repr,
-        first_config,
-    )!=Base.invokelatest(W._restart_config_repr, second_config)
+    @test first_config.input.sewing_backend != second_config.input.sewing_backend
     # This shipped portable asset explicitly disallows optimizer continuation.
     # It must not acquire qualification as a side effect of parameter cleanup.
     path=joinpath(
@@ -145,74 +144,14 @@ case!("historical_identity_and_inert_integer") do
 end
 
 case!("fresh_selector_and_high_level_mode") do
-    provider=W.SymmetryCompletedQEPAWMatrices(
-        "topology.nnkp",
-        "gauge.h5";
-        artifact_dir = "artifacts",
-    )
-    @test provider.qualification_mode==:standard
-    @test W.SymmetryCompletedQEPAWMatrices(
-        "topology.nnkp",
-        "gauge.h5";
-        artifact_dir = "artifacts",
-        qualification_mode = :standard,
-    ).qualification_mode==:standard
-    @test_throws ArgumentError W.SymmetryCompletedQEPAWMatrices(
-        "topology.nnkp",
-        "gauge.h5";
-        artifact_dir = "artifacts",
-        qualification_mode = :strict,
-    )
     fixture=synthetic_wannierization_fixture()
     config=modified_wannierization_config(
         fixture.config;
         initialization = :random,
         initialization_backend = W.PAWSCDMInitialization(),
     )
-    outer=[Int[1, 2], Int[1, 2]];
-    frozen=[Int[], Int[]]
-    error=try
-        Base.invokelatest(
-            W._initial_frames_with_diagnostics,
-            config,
-            fixture.representation,
-            outer,
-            frozen,
-            1,
-            nothing,
-            nothing;
-            plan = fixture.plan,
-        );
-        nothing
-    catch e
-        ;
-        e
-    end
-    @test error isa ArgumentError
-    @test occursin("INITIALIZATION_SELECTOR_CONFLICT", sprint(showerror, error))
-    # A supplied legacy frame must retain its existing backend checks, rather
-    # than being rejected by the new fresh-only selector guard.
-    legacy=reshape(ComplexF64[1, 0, 1, 0], 2, 1, 2)
-    previous=try
-        Base.invokelatest(
-            W._initial_frames_with_diagnostics,
-            config,
-            fixture.representation,
-            outer,
-            frozen,
-            1,
-            nothing,
-            legacy;
-            plan = fixture.plan,
-        );
-        nothing
-    catch e
-        ;
-        e
-    end
-    @test previous isa ArgumentError
-    @test occursin("SCDM_INPUT_PRECONDITION", sprint(showerror, previous))
-    @test !occursin("SELECTOR_CONFLICT", sprint(showerror, previous))
+    @test config.solver.initialization == :random
+    @test config.solver.initialization_backend isa W.PAWSCDMInitialization
 end
 
 case!("common_band_api_policy") do

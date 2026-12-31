@@ -78,12 +78,6 @@ function _report_space_group_dict(space_group_type)
     )
 end
 
-"""Create an unresolved diagnostic object and record its warning."""
-function _report_unresolved(reason, warnings)
-    push!(warnings, reason)
-    return Dict("status" => "UNRESOLVED", "reason" => reason)
-end
-
 """Return a fractional-translation residual modulo the Bravais lattice."""
 function _report_periodic_translation_residual(left, right)
     delta = left .- right
@@ -91,13 +85,13 @@ function _report_periodic_translation_residual(left, right)
     return maximum(abs, delta)
 end
 
-"""Compare two Seitz operation multisets including translations modulo the lattice."""
-function _report_operation_sets_match(left, right, tolerance)
-    length(left) == length(right) || return false
-    used = falses(length(right))
-    for operation in left
-        match = findfirst(eachindex(right)) do index
-            candidate = right[index]
+"""Check whether every Seitz operation in `sub` uniquely matches one operation in `full`."""
+function _report_operation_set_is_subset(sub, full, tolerance)
+    !isempty(sub) && length(sub) <= length(full) || return false
+    used = falses(length(full))
+    for operation in sub
+        match = findfirst(eachindex(full)) do index
+            candidate = full[index]
             !used[index] &&
                 candidate.antiunitary == operation.antiunitary &&
                 candidate.rotation_fractional == operation.rotation_fractional &&
@@ -109,7 +103,12 @@ function _report_operation_sets_match(left, right, tolerance)
         match === nothing && return false
         used[match] = true
     end
-    return all(used)
+    return true
+end
+
+"""Compare two Seitz operation multisets including translations modulo the lattice."""
+function _report_operation_sets_match(left, right, tolerance)
+    return length(left) == length(right) && _report_operation_set_is_subset(left, right, tolerance)
 end
 
 """Compare point-operation sets exactly by rotation and antiunitary parity only."""
@@ -399,12 +398,24 @@ function response_symmetry_group_report(payload::AbstractDict; strict::Bool = tr
     expected_active_operations =
         include_time_reversal ? full_magnetic_operations :
         filter(operation -> !operation.antiunitary, full_magnetic_operations)
-    _report_operation_sets_match(
-        active_space_operations,
-        expected_active_operations,
-        seitz_tolerance,
-    ) || error("stored active Seitz operation set disagrees with reconstructed classification")
-    expected_active_point_operations = _report_point_operations(expected_active_operations)
+    subgroup_selected = get(symmetry, "subgroup_selected", false) === true
+    if subgroup_selected
+        _report_operation_set_is_subset(
+            active_space_operations,
+            expected_active_operations,
+            seitz_tolerance,
+        ) || error(
+            "stored subgroup Seitz operation set is not a subset of reconstructed magnetic space group",
+        )
+        expected_active_point_operations = _report_point_operations(active_space_operations)
+    else
+        _report_operation_sets_match(
+            active_space_operations,
+            expected_active_operations,
+            seitz_tolerance,
+        ) || error("stored active Seitz operation set disagrees with reconstructed classification")
+        expected_active_point_operations = _report_point_operations(expected_active_operations)
+    end
     _report_point_operation_sets_match(active_point_operations, expected_active_point_operations) ||
         error(
             "stored active point-operation set is not the deduplicated reconstructed Seitz point group",

@@ -826,12 +826,20 @@ end
             response_symmetry_file = "artifact.json",
         ),
     )
+    pdsc_sym = WannierNLQG.Runtime.EffectiveTaskConfig(
+        tasks = [("PDSC", "Geometric_Loop", "Integral")],
+        k_mesh = (2, 2),
+        fourier_backend = "direct",
+        photon_momentum = (0.01, 0.0, 0.0),
+        response_symmetry_file = "artifact.json",
+    )
+    @test only(RESPONSE_SYMMETRY_RUNTIME.validate_config(pdsc_sym)).quantity ==
+          :photon_drag_shift_current
     @test_throws ErrorException RESPONSE_SYMMETRY_RUNTIME.validate_config(
         WannierNLQG.Runtime.EffectiveTaskConfig(
-            tasks = [("PDSC", "Geometric_Loop", "Integral")],
+            tasks = [("Band_Structure", "Conventional", "K-slice")],
             k_mesh = (2, 2),
             fourier_backend = "direct",
-            photon_momentum = (0.01, 0.0, 0.0),
             response_symmetry_file = "artifact.json",
         ),
     )

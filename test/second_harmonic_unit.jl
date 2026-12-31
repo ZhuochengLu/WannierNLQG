@@ -362,3 +362,111 @@ end
         end
     end
 end
+
+if !@isdefined(ZeroBasedSHGOutput)
+    struct ZeroBasedSHGOutput <: AbstractArray{ComplexF64, 4}
+        parent::Array{ComplexF64, 4}
+    end
+    Base.size(a::ZeroBasedSHGOutput) = size(a.parent)
+    Base.axes(a::ZeroBasedSHGOutput) = map(n -> 0:(n - 1), size(a.parent))
+    Base.getindex(a::ZeroBasedSHGOutput, i::Int, j::Int, k::Int, l::Int) =
+        a.parent[i + 1, j + 1, k + 1, l + 1]
+    Base.setindex!(a::ZeroBasedSHGOutput, v, i::Int, j::Int, k::Int, l::Int) =
+        (a.parent[i + 1, j + 1, k + 1, l + 1] = v)
+end
+
+@testset "Phase 1.5 SHG entry-point bounds and dimension validation (P0-05)" begin
+    M = WannierNLQG.MatrixElements
+    R = WannierNLQG.Responses
+    model = WannierNLQG.IO.read_wannier_tb(
+        joinpath(@__DIR__, "..", "examples", "fixtures", "synthetic_runtime", "synthetic_tb.dat"),
+    )
+    req3 = M.MatrixElementRequest(
+        M.HAMILTONIAN_DERIVATIVES,
+        M.HAMILTONIAN_SECOND_DERIVATIVES,
+        M.INTERNAL_CONNECTION,
+        M.INTERNAL_CONNECTION_DERIVATIVES,
+        M.BERRY_CONNECTION,
+        M.VELOCITY_VERTICES,
+        M.WANNIER_CURVATURE;
+        spatial_dimension = 3,
+        denominator_regularization = 1e-3,
+    )
+    plan3 = M.compile_matrix_plan(req3; source_gauge_required = false)
+    ws3 = M.prepare_real_space!(M.MatrixElementWorkspace(model, plan3), model)
+    d3 = M.compute_kpoint!(ws3, model, [0.13, 0.21, 0.07])
+    shg_kw = (
+        fermi_energy = 0.0,
+        temperature = 300.0,
+        broadening = 0.05,
+        low_frequency_broadening = 0.05,
+        gaussian = true,
+        intermediate_regularization = 1e-3,
+        eta_correction = true,
+        degeneracy_threshold = 1e-4,
+    )
+    # Short output axes must throw DimensionMismatch before any @inbounds access
+    for bad_shape in ((1, 2, 7, 2), (2, 1, 7, 2), (2, 2, 6, 2), (2, 2, 7, 1))
+        @test_throws DimensionMismatch R.second_harmonic_response!(
+            zeros(ComplexF64, bad_shape...),
+            d3,
+            [0.4, 0.8],
+            [(1, 1, 1), (1, 2, 3)];
+            shg_kw...,
+        )
+    end
+    # Invalid tensor component indices must throw ArgumentError
+    for bad_comp in ([(0, 1, 1)], [(1, 4, 1)], [(1, 1, -1)])
+        @test_throws ArgumentError R.second_harmonic_response!(
+            zeros(ComplexF64, 1, 1, 7, 2),
+            d3,
+            [0.4],
+            bad_comp;
+            shg_kw...,
+        )
+    end
+    # 2D matrix-element data must be rejected cleanly with DimensionMismatch
+    req2 = M.MatrixElementRequest(
+        M.HAMILTONIAN_DERIVATIVES,
+        M.HAMILTONIAN_SECOND_DERIVATIVES,
+        M.INTERNAL_CONNECTION,
+        M.INTERNAL_CONNECTION_DERIVATIVES,
+        M.BERRY_CONNECTION,
+        M.VELOCITY_VERTICES,
+        M.WANNIER_CURVATURE;
+        spatial_dimension = 2,
+        denominator_regularization = 1e-3,
+    )
+    plan2 = M.compile_matrix_plan(req2; source_gauge_required = false)
+    ws2 = M.prepare_real_space!(M.MatrixElementWorkspace(model, plan2), model)
+    d2 = M.compute_kpoint!(ws2, model, [0.13, 0.21, 0.0])
+    @test_throws DimensionMismatch R.second_harmonic_response!(
+        zeros(ComplexF64, 1, 1, 7, 2),
+        d2,
+        [0.4],
+        [(1, 1, 1)];
+        shg_kw...,
+    )
+    # Commit 1.5c: 0-based AbstractArray outputs must be rejected before fill! / @inbounds
+    out_zero_shg = ZeroBasedSHGOutput(zeros(ComplexF64, 1, 1, 7, 2))
+    @test_throws ArgumentError R.second_harmonic_response!(
+        out_zero_shg,
+        d3,
+        [0.4],
+        [(1, 1, 1)];
+        shg_kw...,
+    )
+    @test_throws ArgumentError R.second_harmonic_one_band!(
+        out_zero_shg,
+        d3,
+        [0.4],
+        [(1, 1, 1)],
+        zeros(ComplexF64, model.num_orbitals, model.num_orbitals, 3);
+        fermi_energy = 0.0,
+        temperature = 300.0,
+        low_frequency_broadening = 0.05,
+        gaussian = true,
+        eta = 1e-3,
+        degeneracy_threshold = 1e-4,
+    )
+end

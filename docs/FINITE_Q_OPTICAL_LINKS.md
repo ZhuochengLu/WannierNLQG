@@ -36,4 +36,4 @@ The current PDSCK and PDICK contractions consume the screened complete finite mo
 
 Their current prefactors include `1/Nk`, and the k-slice writer does not multiply this factor away. These arrays therefore carry that mesh-dependent factor; they are not unweighted local-density maps. Mesh-size comparisons must retain this normalization explicitly. This documents the existing implementation and does not rescale outputs or establish the semantics of a historical source version.
 
-The relevant owners are [photon-drag injection execution](../src/Runtime/Execution/PhotonDragInjectionExecution.jl), [geometric shift execution](../src/Runtime/Execution/GeometricShiftCurrentExecution.jl), and the [k-slice driver](../src/Runtime/Execution/KSliceDriver.jl).
+The relevant owners are [photon-drag injection execution](../lib/WannierNLQGResponses/src/Runtime/Execution/PhotonDragInjectionExecution.jl), [geometric shift execution](../lib/WannierNLQGResponses/src/Runtime/Execution/GeometricShiftCurrentExecution.jl), and the [k-slice driver](../lib/WannierNLQGResponses/src/Runtime/Execution/KSliceDriver.jl).

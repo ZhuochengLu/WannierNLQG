@@ -8,7 +8,7 @@ import WannierNLQG.Core: validate_ordinary_construction_policy
 import EzXML
 import HDF5
 import LinearAlgebra:
-    Diagonal, Hermitian, I, det, diag, dot, eigvals, norm, opnorm, svd, svdvals, tr
+    Diagonal, Hermitian, I, det, diag, dot, eigvals, mul!, norm, opnorm, svd, svdvals, svdvals!, tr
 import Random: MersenneTwister, randn
 import SHA
 import SHA: sha256
@@ -22,6 +22,7 @@ import WannierNLQG.IO:
     resolved_source_inventory,
     resolve_operator_selection,
     WannierAMN,
+    WannierEIG,
     WannierMMN,
     read_fortran_record,
     read_wannier_amn as read_wannier_amn_file,
@@ -61,8 +62,8 @@ import WannierNLQG.Wannierization:
     BandRepresentationPreparationConfig,
     CoefficientMappingSewing,
     ExternalOverlapProjectionMatrices,
-    FarBandCovarianceCorrection,
     GATE_DEFINITION_INVALID,
+    GATE_NOT_EVALUATED,
     GATE_VALID,
     NativeDFTHamiltonian,
     NativeEigenstateGauge,
@@ -73,13 +74,10 @@ import WannierNLQG.Wannierization:
     ProjectabilityDisentanglementInitialization,
     REPRESENTATION_COMPATIBLE,
     REPRESENTATION_INCOMPATIBLE_ASSESSMENT,
+    REPRESENTATION_UNDETERMINED,
     RepresentationCompatibilityReport,
     RepresentationProductTable,
-    StarCovariantPAWGauge,
-    SymmetrizedDFTHamiltonian,
     WannierizationConfig,
-    SymmetryCompletedQEPAWMatrices,
-    SymmetryCovariantWavefunctionPreparationConfig,
     WannierGaugeLinkDiagnostics,
     WannierProjectorComparison,
     WannierizationDiagnostic,
@@ -93,7 +91,6 @@ import ..WannierizationInternalSupport:
     is_symmetrized_authority,
     projection_basis_definition,
     target_representation,
-    validate_smv_fletcher_reeves_two_stage_audit_thresholds,
     write_generation_environment,
     write_string_dictionary
 
@@ -125,8 +122,13 @@ const effective_wannierization_algorithms = _effective_wannierization_algorithms
 const effective_wannierization_mode = _effective_wannierization_mode
 const generate_amn = _generate_amn
 const group_law_combination_index = _group_law_combination_index
+const identity_band_representation = _identity_band_representation
+const identity_wannier_plan = _identity_wannier_plan
+const no_symmetry_compatibility_contract = _no_symmetry_compatibility_contract
+const validate_no_symmetry_identity_representation = _validate_no_symmetry_identity_representation
 const paw_logarithmic_simpson = _paw_logarithmic_simpson
 const paw_radial_q0 = _paw_radial_q0
+const pdwf_enabled = _pdwf_enabled
 const qe_metric_kind_label = _qe_metric_kind_label
 const qe_wavefunction_file = _qe_wavefunction_file
 const qe_xml_numbers = _qe_xml_numbers
@@ -140,6 +142,8 @@ const read_qe_xml = _read_qe_xml
 const read_vasp_paw_system = _read_vasp_paw_system
 const read_wannier_amn = _read_wannier_amn
 const record_wannier_gauge_link_summary! = _record_wannier_gauge_link_summary!
+const reject_unsupported_wannierization_execution_modes =
+    _reject_unsupported_wannierization_execution_modes
 const representation_diagnostic = _representation_diagnostic
 const representation_diagnostics_for_policy = _representation_diagnostics_for_policy
 const representation_source = _representation_source
@@ -147,8 +151,6 @@ const representation_static_definition = _representation_static_definition
 const symmetry_constraints_applied = _symmetry_constraints_applied
 const validate_band_group_law = _validate_band_group_law
 const validate_selected_kramers_ranks = _validate_selected_kramers_ranks
-const validate_symmetry_covariant_wavefunction_preparation_config =
-    _validate_symmetry_covariant_wavefunction_preparation_config
 const validate_target_operation_inventory = _validate_target_operation_inventory
 const validate_wannierization_config = _validate_wannierization_config
 const wannier_gauge_link_diagnostics = _wannier_gauge_link_diagnostics
@@ -178,8 +180,13 @@ const REPRESENTATION_PREPARATION_INTEGRATION_API = (
     :effective_wannierization_mode,
     :generate_amn,
     :group_law_combination_index,
+    :identity_band_representation,
+    :identity_wannier_plan,
+    :no_symmetry_compatibility_contract,
+    :validate_no_symmetry_identity_representation,
     :paw_logarithmic_simpson,
     :paw_radial_q0,
+    :pdwf_enabled,
     :qe_metric_kind_label,
     :qe_wavefunction_file,
     :qe_xml_numbers,
@@ -193,6 +200,7 @@ const REPRESENTATION_PREPARATION_INTEGRATION_API = (
     :read_vasp_paw_system,
     :read_wannier_amn,
     :record_wannier_gauge_link_summary!,
+    :reject_unsupported_wannierization_execution_modes,
     :construction_compatibility_quality_failure,
     :representation_diagnostic,
     :representation_diagnostics_for_policy,
@@ -202,7 +210,6 @@ const REPRESENTATION_PREPARATION_INTEGRATION_API = (
     :symmetry_constraints_applied,
     :validate_band_group_law,
     :validate_selected_kramers_ranks,
-    :validate_symmetry_covariant_wavefunction_preparation_config,
     :validate_target_operation_inventory,
     :validate_wannierization_config,
     :wannier_gauge_link_diagnostics,
@@ -227,7 +234,6 @@ const REPRESENTATION_PREPARATION_TEST_API = (
     :_stable_subspace_alignment,
     :_symmetry_constraints_applied,
     :_validate_band_representation_preparation_config,
-    :_validate_symmetry_covariant_wavefunction_preparation_config,
     :_validate_target_operation_inventory,
     :_validate_wannierization_config,
     :_wannier_gauge_link_diagnostics,

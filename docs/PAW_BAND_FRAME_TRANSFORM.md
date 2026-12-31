@@ -96,11 +96,10 @@ checked exactly rather than ignored.
 
 ## Persistence and migration
 
-The locally revised 1.2.0 writers use:
+The current writers use:
 
-- star-gauge wire schema 1.0 with the complete former 1.11 contract;
 - VASP/QE PAW-SPN, uIu, and uHu/sIu/sHu provenance wire schema 1.2;
-- packed operator HDF5 schema 1.2 and embedded operator qualification 1.4.
+- packed operator HDF5 schema 3.0 (current mathematical format; historical star-gauge wire 1.0 and packed 1.2/1.4 records belong to retired pre-promotion candidates).
 
 Provenance records `band_frame_transform_sha256` and the complete frame-contract
 digest. The former `band_gauge_rotation_*` aliases are absent from new artifacts.

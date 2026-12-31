@@ -23,10 +23,11 @@ content hashing or payload readback is added to ordinary reporting.
 output.final_tb_symmetry_report_enabled defaults false. true runs the existing
 additional calculation and reports its measured metrics and applicability.
 An unrequested or incomplete check is never represented as passed.
-Explicit checkpoint/restart and scientific text/plot outputs remain separate,
-requested facilities. Native-generated matrix intermediates use a temporary
-lifetime for normal text runs; explicit checkpoint/restart or a
-native_matrix_directory retains the working data needed by that request.
+Explicit terminal checkpoint persistence (`checkpoint_hdf5`, with `num_dump_cycles=0`)
+and scientific text/plot outputs remain separate, requested facilities; legacy mid-solve
+restart continuation is retired on the active fast-engine construction path.
+Native-generated matrix intermediates use a temporary lifetime for normal text runs;
+an explicit `native_matrix_directory` retains the working data needed by that request.
 The direct Julia API keeps explicit artifact ownership. No additional dependencies
 or scientific solver formulas are introduced.
 

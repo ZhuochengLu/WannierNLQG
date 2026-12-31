@@ -1,6 +1,6 @@
 # Response-integral magnetic k-mesh reduction
 
-This document defines the v1.0.0 q=0 response-symmetry contract. It reduces response-integration work only. It neither symmetrizes the input TB model nor promotes an unqualified model to production.
+WannierNLQG 1.3.0 can reduce the integration mesh for eligible responses and explain symmetry constraints on k-space slices. The input model must satisfy the applicable symmetry checks.
 
 See [runtime options](#runtime-policy), [artifact generation](#artifact-generation-and-tolerance-units), [physical qualification](#wannier-physical-qualification), and [outputs](#output-boundary).
 
@@ -16,7 +16,13 @@ ExecutionOptions(
 )
 ```
 
-`response_symmetry_file=nothing` remains the frozen v2.2.0 compatibility path. Both policies require an exact fractional point group, a matching model SHA-256, an exact permutation of the Gamma-centred mesh, and a supported q=0 Integral or K-slice charge/spin shift/injection task. Finite-q tasks remain out of scope.
+With `response_symmetry_file=nothing` and reporting disabled, the calculation uses the full mesh. Reduction requires a compatible model, point group and mesh permutation. The finite-momentum photon-drag tasks use the little cogroup $M(\mathbf{q})$.
+
+Symmetry handling covers **66 of 67** registered task combinations. Band structure on `KPath` is excluded. Alongside charge and spin photocurrents, the registry covers linear optics and transport, intrinsic and multipole Hall responses, orbital magnetization, quantum geometry, jerk current, harmonics and photon drag. SHG separates antiunitary channels for susceptibility and conductivity. THG uses the unitary subgroup.
+
+[DC and AC spin Hall conductivity](SPIN_HALL_CONDUCTIVITY.md) use separate `i-type` ($\mathcal{T}$-even) and `c-type` ($\mathcal{T}$-odd) channels for `SHC` and `ACSHC`. The axial spin index can be 3 even at `spatial_dimension = 2`. `SHCK` and `ACSHCK` follow the same reporting rules as other slices.
+
+For the expanded families under nontrivial external Format-1 artifacts, numerical reduction requires runtime-verified real-space $D_g$ representation data. If verification fails, `strict` rejects the calculation and `diagnostic` falls back to the unprojected full grid.
 
 - `response_symmetry_kmesh_mode="reduced"` keeps the existing Integral orbit reduction and final projector. For K-slice it is explanation-only: the slice data are not projected or reduced.
 - `response_symmetry_kmesh_mode="full"` always evaluates the full Integral mesh and never projects the numerical tensor. With `response_symmetry_report_enabled=true`, a nonempty artifact is mandatory and the complete explanation is written. With the default `false`, the artifact must be absent, no symmetry summary JSON is created, and no allowed/forbidden component discussion is written. K-slice follows the same explanation-only switch.
@@ -71,6 +77,37 @@ WannierNLQG.Symmetrization.write_response_symmetry_artifact(
 ```
 
 `spglib_symprec_angstrom` is always measured in Angstrom. The compatibility keyword `symmetry_tolerance` has the same Angstrom meaning; supplying both with different values is an error. If neither is present, the default remains `1e-5 Angstrom`. A fractional-coordinate atom residual is recorded separately and is never compared to the Spglib distance without conversion.
+
+To emit `symmetry.wannier_representation` for runtime verification across the supported electronic response families, either enable `response_symmetry_file` directly inside `SymmetrizationConfig` when calling `symmetrize_wannier_operators`, or pass `wannier_symmetry_plan`, `projection_basis`, `wannier_representation_win_file`, or `include_wannier_representation = true` (when `structure_file` is a `.win` file) to `write_response_symmetry_artifact`:
+
+```julia
+using WannierNLQG
+
+# Option 1: emit model.h5 + Format-1 response_symmetry.json with wannier_representation in one call
+WannierNLQG.Symmetrization.symmetrize_wannier_operators(
+    WannierNLQG.Symmetrization.SymmetrizationConfig(
+        win_file = "material.win",
+        tb_file = "material_tb.dat",
+        output_tb_file = "out/material_sym_tb.dat",
+        output_real_space_operator_bundle_file = "out/material_sym.model.h5",
+        response_symmetry_file = "out/response_symmetry.json",
+        response_symmetry_representation_storage = :sidecar, # or :inline
+        overwrite = true,
+    ),
+)
+
+# Option 2: standalone writer for an existing symmetrized or SAWF-exported model
+WannierNLQG.Symmetrization.write_response_symmetry_artifact(
+    "out/response_symmetry.json";
+    structure_file = "material.win",
+    model_file = "out/material_sym.model.h5",
+    include_wannier_representation = true, # or wannier_symmetry_plan = plan
+    wannier_representation_storage = :sidecar, # or :inline
+    overwrite = true,
+)
+```
+
+When `wannier_representation_storage = :sidecar` (or an explicit `wannier_representation_file` path is given), the writer atomically emits a schema `wanniernlqg.wannier-representation/1.0` JSON sidecar and records its relative path and SHA-256 digest under `symmetry.wannier_representation`. Omitting the representation keywords preserves the exact previous Format-1 output byte-for-byte. When an unsealed structural-PASS Format-1 artifact carries `symmetry.wannier_representation`, `strict` mode runs direct whole-domain real-space covariance verification over all Hamiltonian, position, Wannier-center, and optional spin blocks together with runtime response-integrand covariance probes before admitting IBZ reduction (while keeping `artifact_sealed=false` and `production_eligible=false`).
 
 POSCAR is the structural authority. INCAR `MAGMOM` values are initial magnetic moments, not self-consistent local moments. The VASP parser accepts repetition, Fortran exponents, comments, `LNONCOLLINEAR`, `LSORBIT`, and `SAXIS`, and stores the Cartesian axial vectors in POSCAR atom order. Explicit moments and INCAR may be supplied together only when they agree atom by atom.
 
@@ -152,7 +189,7 @@ X_{\mathrm{sym}}&=Bc.
 \end{aligned}
 ```
 
-Charge responses use `R tensor R tensor R`; spin responses use `R tensor (det(R)R) tensor R tensor R`. Antiunitary operations exchange the two field indices and use response-specific signs: Shift Current `+1`, Injection Current `-1`, Shift Spin Current `-1`, and Injection Spin Current `+1`. No extra imaginary-part sign is inserted: the internal field-index exchange projection produces the different real/imaginary time-reversal behavior.
+For the shift and injection currents in the table below, charge responses use `R tensor R tensor R` and spin responses use `R tensor (det(R)R) tensor R tensor R`. Antiunitary operations exchange the two field indices and use response-specific signs: Shift Current `+1`, Injection Current `-1`, Shift Spin Current `-1`, and Injection Spin Current `+1`. No extra imaginary-part sign is inserted: the internal field-index exchange projection produces the different real/imaginary time-reversal behavior.
 
 | response | Real part | Imaginary part |
 | --- | --- | --- |

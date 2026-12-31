@@ -1,14 +1,14 @@
-using WannierNLQG, JSON3
+using WannierNLQG, WannierNLQGBase, JSON3
 import MPI
 
 source = realpath(only(ARGS))
 @assert realpath(Base.pkgdir(WannierNLQG)) == source
 @assert Threads.nthreads() == 1 && !MPI.Initialized()
 include(joinpath(source, "examples", "ExampleSupport.jl"))
-@assert Base.get_extension(WannierNLQG, :WannierNLQGOperatorBundleExt) === nothing
+@assert Base.get_extension(WannierNLQGBase, :WannierNLQGBaseOperatorBundleExt) === nothing
 @assert isfile(ExampleSupport.synthetic_model_file())
 @assert isfile(ExampleSupport.synthetic_wsvec_file())
-@assert Base.get_extension(WannierNLQG, :WannierNLQGOperatorBundleExt) === nothing
+@assert Base.get_extension(WannierNLQGBase, :WannierNLQGBaseOperatorBundleExt) === nothing
 
 const DataIO = WannierNLQG.IO
 original = ExampleSupport.SYNTHETIC_OPERATOR_BUNDLE_FILE

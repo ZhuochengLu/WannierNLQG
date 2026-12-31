@@ -394,10 +394,24 @@ function _response_qualification_sha256_string(value, context::AbstractString)
     return normalized
 end
 
-# Atomically write one qualification payload with an explicit overwrite contract.
+# Replace a same-directory temporary file with one OS rename so a directory can never be recursively deleted.
+function _atomic_qualification_file_replace(temporary::AbstractString, destination::AbstractString)
+    dirname(abspath(temporary)) == dirname(abspath(destination)) ||
+        throw(ArgumentError("qualification atomic replace requires same directory"))
+    error_code = ccall(:jl_fs_rename, Int32, (Cstring, Cstring), temporary, destination)
+    error_code < 0 && Base.uv_error("atomic qualification rename", error_code)
+    return destination
+end
+
+# Atomically write one qualification payload with an explicit overwrite contract; never replace directories.
 function _write_response_qualification_json(path::AbstractString, payload; overwrite::Bool)
-    output = abspath(path)
+    output = _canonical_path_for_identity(path)
+    isdir(output) &&
+        throw(ArgumentError("qualification output must not be an existing directory: $(output)"))
     ispath(output) &&
+        !isfile(output) &&
+        throw(ArgumentError("qualification output must be a regular file destination: $(output)"))
+    (ispath(output) || islink(output)) &&
         !overwrite &&
         throw(ArgumentError("qualification output already exists: $(output)"))
     mkpath(dirname(output))
@@ -406,7 +420,7 @@ function _write_response_qualification_json(path::AbstractString, payload; overw
         JSON3.pretty(io, payload)
         write(io, '\n')
         close(io)
-        mv(temporary, output; force = overwrite)
+        _atomic_qualification_file_replace(temporary, output)
     catch
         isopen(io) && close(io)
         isfile(temporary) && rm(temporary; force = true)
@@ -562,18 +576,29 @@ function qualify_response_symmetry_wannier_frame(
     hamiltonian_relative_tolerance::Real = 1.0e-8,
     overwrite::Bool = false,
 )
-    artifact_path = abspath(artifact_file)
+    artifact_path = _canonical_path_for_identity(artifact_file)
     paths = Dict(
-        "win" => abspath(win_file),
-        "amn" => abspath(amn_file),
-        "chk" => abspath(chk_file),
-        "mmn" => abspath(mmn_file),
-        "tb" => abspath(tb_file),
+        "win" => _canonical_path_for_identity(win_file),
+        "amn" => _canonical_path_for_identity(amn_file),
+        "chk" => _canonical_path_for_identity(chk_file),
+        "mmn" => _canonical_path_for_identity(mmn_file),
+        "tb" => _canonical_path_for_identity(tb_file),
     )
     isfile(artifact_path) || throw(ArgumentError("artifact does not exist: $(artifact_path)"))
     for (name, path) in paths
         isfile(path) || throw(ArgumentError("$(name) input does not exist: $(path)"))
     end
+    bound_output_file =
+        output_file === nothing ? nothing : _canonical_path_for_identity(output_file)
+    bound_qualified_artifact_file =
+        qualified_artifact_file === nothing ? nothing :
+        _canonical_path_for_identity(qualified_artifact_file)
+    protected_inputs = String[artifact_path, values(paths)...]
+    _validate_disjoint_io_paths(
+        protected_inputs,
+        (bound_output_file, bound_qualified_artifact_file);
+        overwrite,
+    )
     thresholds = Dict(
         "representation_tolerance" => Float64(representation_tolerance),
         "kpoint_tolerance" => Float64(kpoint_tolerance),
@@ -594,6 +619,55 @@ function qualify_response_symmetry_wannier_frame(
     get(payload, "schema", nothing) in
     (RESPONSE_SYMMETRY_ARTIFACT_SCHEMA, "wanniernlqg.response-symmetry/1.1") ||
         throw(ArgumentError("Wannier qualification requires a complete-contract response artifact"))
+    resolved_sidecar_path = nothing
+    rewritten_sidecar_relpath = nothing
+    raw_symmetry = get(payload, "symmetry", nothing)
+    raw_rep =
+        raw_symmetry isa AbstractDict ? get(raw_symmetry, "wannier_representation", nothing) :
+        nothing
+    if raw_rep isa AbstractDict && haskey(raw_rep, "file")
+        raw_sidecar_file = String(raw_rep["file"])
+        resolved_sidecar_path =
+            isabspath(raw_sidecar_file) ? _canonical_path_for_identity(raw_sidecar_file) :
+            _canonical_path_for_identity(
+                joinpath(dirname(realpath(artifact_path)), raw_sidecar_file),
+            )
+        push!(protected_inputs, resolved_sidecar_path)
+        _validate_disjoint_io_paths(
+            protected_inputs,
+            (bound_output_file, bound_qualified_artifact_file);
+            overwrite,
+        )
+        if bound_output_file !== nothing || bound_qualified_artifact_file !== nothing
+            isfile(resolved_sidecar_path) || throw(
+                ArgumentError(
+                    "response symmetry wannier_representation sidecar does not exist: $(resolved_sidecar_path)",
+                ),
+            )
+            haskey(raw_rep, "sha256") || throw(
+                ArgumentError(
+                    "response symmetry wannier_representation sidecar is missing sha256 digest",
+                ),
+            )
+            expected_sidecar_sha = _response_qualification_sha256_string(
+                raw_rep["sha256"],
+                "wannier_representation sidecar sha256",
+            )
+            actual_sidecar_sha = _response_qualification_sha256(resolved_sidecar_path)
+            actual_sidecar_sha == expected_sidecar_sha || throw(
+                ArgumentError(
+                    "response symmetry wannier_representation sidecar SHA-256 mismatch (expected=$(expected_sidecar_sha), actual=$(actual_sidecar_sha))",
+                ),
+            )
+        end
+        if bound_qualified_artifact_file !== nothing
+            canonical_sidecar = realpath(resolved_sidecar_path)
+            canonical_target_dir = dirname(bound_qualified_artifact_file)
+            rel_sidecar = relpath(canonical_sidecar, canonical_target_dir)
+            rewritten_sidecar_relpath =
+                Sys.iswindows() ? replace(rel_sidecar, '\\' => '/') : rel_sidecar
+        end
+    end
     artifact = read_response_symmetry_artifact(artifact_path)
     artifact.cartesian_rotation_policy == "group_invariant_metric" ||
         throw(ArgumentError("Wannier qualification requires group-invariant effective rotations"))
@@ -644,6 +718,7 @@ function qualify_response_symmetry_wannier_frame(
     sewing_evidence = Dict{String, Any}()
     hamiltonian_evidence = Dict{String, Any}("status" => "NOT_RUN_DOWNSTREAM_BLOCKED")
     mmn_evidence = Dict{String, Any}("status" => "NOT_RUN_DOWNSTREAM_BLOCKED")
+    qualification_plan = nothing
 
     if structure_pass && dimension_pass
         basis =
@@ -653,6 +728,7 @@ function qualify_response_symmetry_wannier_frame(
             operations;
             tolerance = thresholds["representation_tolerance"],
         )
+        qualification_plan = plan
         kpoint_map = _response_qualification_kpoint_map(
             chk.kpt_red,
             operations;
@@ -818,9 +894,24 @@ function qualify_response_symmetry_wannier_frame(
         "downstream_integrand_status" => formal_gates["integrand_covariance"]["status"],
         "downstream_full_grid_status" => formal_gates["full_grid_consistency"]["status"],
     )
-    output_file === nothing || _write_response_qualification_json(output_file, result; overwrite)
-    if qualified_artifact_file !== nothing
+    if bound_qualified_artifact_file !== nothing
         qualified_payload = deepcopy(payload)
+        if qualification_plan !== nothing &&
+           qualified_payload["symmetry"] isa AbstractDict &&
+           !haskey(qualified_payload["symmetry"], "wannier_representation")
+            point_operations, _ = _deduplicate_response_point_operations(operations)
+            qualified_payload["symmetry"]["wannier_representation"] =
+                _wannier_representation_payload(
+                    qualification_plan,
+                    point_operations;
+                    translation_tolerance = thresholds["seitz_translation_tolerance"],
+                )
+        elseif rewritten_sidecar_relpath !== nothing &&
+               qualified_payload["symmetry"] isa AbstractDict &&
+               qualified_payload["symmetry"]["wannier_representation"] isa AbstractDict
+            qualified_payload["symmetry"]["wannier_representation"]["file"] =
+                rewritten_sidecar_relpath
+        end
         qualified_provenance = qualified_payload["provenance"]
         qualified_provenance["wannier_inputs"] = input_hashes
         qualification = qualified_payload["qualification"]
@@ -847,13 +938,28 @@ function qualify_response_symmetry_wannier_frame(
                 "FORMAL_PHYSICAL_QUALIFICATION_DID_NOT_COMPLETE",
             "evidence_sha256" => seal_evidence_sha256,
         )
-        _write_response_qualification_json(qualified_artifact_file, qualified_payload; overwrite)
-        result["qualified_artifact"] = Dict(
-            "path" => basename(qualified_artifact_file),
-            "sha256" => _response_qualification_sha256(abspath(qualified_artifact_file)),
+        written_qual = _write_response_qualification_json(
+            bound_qualified_artifact_file,
+            qualified_payload;
+            overwrite,
         )
-        output_file === nothing ||
-            _write_response_qualification_json(output_file, result; overwrite = true)
+        result["qualified_artifact"] = Dict(
+            "path" => basename(written_qual),
+            "sha256" => _response_qualification_sha256(written_qual),
+        )
+        if bound_output_file !== nothing
+            if ispath(bound_output_file) &&
+               Base.Filesystem.samefile(written_qual, bound_output_file)
+                throw(
+                    ArgumentError(
+                        "qualification output_file aliases qualified_artifact_file on the active filesystem: $(bound_output_file)",
+                    ),
+                )
+            end
+            _write_response_qualification_json(bound_output_file, result; overwrite)
+        end
+    elseif bound_output_file !== nothing
+        _write_response_qualification_json(bound_output_file, result; overwrite)
     end
     return result
 end

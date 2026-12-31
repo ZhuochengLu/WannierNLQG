@@ -1,9 +1,9 @@
 # Release procedure
 
-Current local software identity: **1.2.0**. This is the public source profile; remote publication is separate.
+Current local software identity: **1.3.0**. This is the public source profile; remote publication is separate.
 
 This document defines the reusable public release procedure used for the
-WannierNLQG v1 release line. The current feature release is 1.2.0. It is not a
+WannierNLQG v1 release line. The current feature release is 1.3.0. It is not a
 historical checklist and does not assert that an unfinished candidate has
 passed any gate.
 
@@ -30,11 +30,18 @@ software version.
    The local `python3 scripts/run_tests.py full --cpu-budget 17 --output-dir /tmp/wnlqg-release`
    combines Fast, all Full-only shards, and MPI-only exactly once; use this in
    place of steps 3 and 4 when running the aggregate entry point.
-5. Record performance observations independently. Performance measurements are
+5. Run the fresh-process first-use `cold-call` precompile gate against the
+   frozen public candidate tree (clean offline `Pkg.precompile(; strict=true)`
+   with single-process per-unit peak RSS `<= 4.5 GiB` under
+   `JULIA_NUM_PRECOMPILE_TASKS=1`, full `examples/tasks/` inventory, concrete-type,
+   and lazy HDF5 extension activation guards in `Fast`, and fresh-process cold
+   compilation verification with bit-for-bit numerical parity against the
+   reference build; see [the precompilation guide](PRECOMPILATION.md)).
+6. Record performance observations independently. Performance measurements are
    evidence, not a hard promotion gate for this release line.
-6. Freeze the unchanged candidate and regenerate `SOURCE_MANIFEST.tsv` and
+7. Freeze the unchanged candidate and regenerate `SOURCE_MANIFEST.tsv` and
    `SHA256SUMS`.
-7. Scan for secrets, private absolute paths, material data, oversized files,
+8. Scan for secrets, private absolute paths, material data, oversized files,
    and prohibited licensing content.
 
 Recommended commands are:
@@ -46,7 +53,7 @@ julia --project=. scripts/check_documentation.jl
 julia --project=. scripts/check_release_whitelist.jl
 julia --project=. -e 'using Pkg; Pkg.test()'
 for shard in interfaces-and-symmetry wannier-core scientific-contracts \
-  thread-determinism star-gauge-thread; do
+  thread-determinism; do
   WANNIERNLQG_TEST_MODE=full-shard WANNIERNLQG_TEST_SHARD="$shard" \
     julia --project=. -e 'using Pkg; Pkg.test()'
 done

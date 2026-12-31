@@ -952,4 +952,453 @@ end
     )
     @test rt.resolved_numerical_values(other, :linear_optical_response).gap_tolerance==0.01
 end
+
+if !@isdefined(ZeroBasedPhotonVec)
+    struct ZeroBasedPhotonVec{T} <: AbstractVector{T}
+        parent::Vector{T}
+    end
+    Base.size(a::ZeroBasedPhotonVec) = size(a.parent)
+    Base.axes(a::ZeroBasedPhotonVec) = (0:(length(a.parent) - 1),)
+    Base.getindex(a::ZeroBasedPhotonVec, i::Int) = a.parent[i + 1]
+end
+
+@testset "Phase 1.5 LOR/LT low-dimensional geometry bounds and NaN/subnormal propagation" begin
+    ME = WannierNLQG.MatrixElements
+    R = WannierNLQG.Responses
+    # Build a clean 2D SpectralResponseGeometry and its exact zero-padded 3D equivalent
+    energies = [-1.0, 0.5, 2.0]
+    vecs = Matrix{ComplexF64}(I, 3, 3)
+    conn2 = zeros(ComplexF64, 3, 3, 2)
+    conn2[1, 2, 1] = 0.4 + 0.2im;
+    conn2[2, 1, 1] = conj(conn2[1, 2, 1])
+    conn2[1, 2, 2] = 0.1 - 0.3im;
+    conn2[2, 1, 2] = conj(conn2[1, 2, 2])
+    conn2[2, 3, 1] = 0.25 + 0.05im;
+    conn2[3, 2, 1] = conj(conn2[2, 3, 1])
+    conn2[2, 3, 2] = -0.15 + 0.2im;
+    conn2[3, 2, 2] = conj(conn2[2, 3, 2])
+    cov2 = zeros(ComplexF64, 3, 3, 2)
+    cov2[1, 1, 1] = 1.2;
+    cov2[2, 2, 1] = -0.8;
+    cov2[3, 3, 1] = 0.5
+    cov2[1, 1, 2] = 0.3;
+    cov2[2, 2, 2] = 0.9;
+    cov2[3, 3, 2] = -0.4
+    curv2 = zeros(ComplexF64, 3, 3, 2, 2)
+    curv2[1, 1, 1, 2] = 0.17;
+    curv2[1, 1, 2, 1] = -0.17
+    curv2[2, 2, 1, 2] = -0.11;
+    curv2[2, 2, 2, 1] = 0.11
+    blocks = [1:1, 2:2, 3:3]
+    g2 = ME.SpectralResponseGeometry(energies, vecs, conn2, cov2, curv2, blocks)
+
+    conn3 = zeros(ComplexF64, 3, 3, 3);
+    conn3[:, :, 1:2] .= conn2
+    cov3 = zeros(ComplexF64, 3, 3, 3);
+    cov3[:, :, 1:2] .= cov2
+    curv3 = zeros(ComplexF64, 3, 3, 3, 3);
+    curv3[:, :, 1:2, 1:2] .= curv2
+    g3 = ME.SpectralResponseGeometry(energies, vecs, conn3, cov3, curv3, blocks)
+
+    # P0-05: 2D conventional LOR and LT match 3D zero-padded geometry; 3-axis entries remain zero
+    lor2 = R.linear_optical_response(
+        g2,
+        [0.4, 1.5];
+        projector = false,
+        fermi_energy = 0.0,
+        temperature = 300.0,
+        gamma_intra_ev = 0.05,
+        gamma_inter_ev = 0.05,
+    )
+    lor3 = R.linear_optical_response(
+        g3,
+        [0.4, 1.5];
+        projector = false,
+        fermi_energy = 0.0,
+        temperature = 300.0,
+        gamma_intra_ev = 0.05,
+        gamma_inter_ev = 0.05,
+    )
+    @test lor2 ≈ lor3 atol = 1e-30 rtol = 1e-14
+    @test all(iszero, lor2[:, 3, :, :]) && all(iszero, lor2[:, :, 3, :])
+    @test_throws DimensionMismatch R.linear_optical_response(
+        g2,
+        [0.4];
+        projector = true,
+        fermi_energy = 0.0,
+        temperature = 300.0,
+        gamma_intra_ev = 0.05,
+        gamma_inter_ev = 0.05,
+    )
+
+    lt2 = R.linear_transport_response(
+        g2;
+        projector = false,
+        fermi_energies = [0.0, 0.5],
+        temperature = 300.0,
+        gamma_intra_ev = 0.05,
+        gamma_inter_ev = 0.05,
+    )
+    lt3 = R.linear_transport_response(
+        g3;
+        projector = false,
+        fermi_energies = [0.0, 0.5],
+        temperature = 300.0,
+        gamma_intra_ev = 0.05,
+        gamma_inter_ev = 0.05,
+    )
+    @test lt2 ≈ lt3 atol = 1e-30 rtol = 1e-14
+    @test all(iszero, lt2[:, 3, :, :]) && all(iszero, lt2[:, :, 3, :])
+    @test_throws DimensionMismatch R.linear_transport_response(
+        g2;
+        projector = true,
+        fermi_energies = [0.0],
+        temperature = 300.0,
+        gamma_intra_ev = 0.05,
+        gamma_inter_ev = 0.05,
+    )
+
+    # Mismatched geometry arrays throw DimensionMismatch cleanly before @inbounds
+    g_bad = ME.SpectralResponseGeometry(energies, vecs, conn2, cov3, curv2, blocks)
+    @test_throws DimensionMismatch R.linear_optical_response(
+        g_bad,
+        [0.4];
+        fermi_energy = 0.0,
+        temperature = 300.0,
+        gamma_intra_ev = 0.05,
+        gamma_inter_ev = 0.05,
+    )
+    @test_throws DimensionMismatch R.linear_transport_response(
+        g_bad;
+        fermi_energies = [0.0],
+        temperature = 300.0,
+        gamma_intra_ev = 0.05,
+        gamma_inter_ev = 0.05,
+    )
+
+    # P0-07: NaN photon energy and zero gap^2 - z^2 must propagate even when occupation == 0
+    lor_nan = R.linear_optical_response(
+        g3,
+        [NaN];
+        projector = false,
+        fermi_energy = -10.0,
+        temperature = 0.0,
+        gamma_intra_ev = 0.05,
+        gamma_inter_ev = 0.05,
+        fs_kind = :gaussian,
+        eta_fs_ev = 0.02,
+    )
+    @test any(isnan, lor_nan[:, 1:2, 1:2, 2])
+    @test any(isnan, lor_nan[:, 1:2, 1:2, 3])
+
+    lor_pole = R.linear_optical_response(
+        g3,
+        [1.5];
+        projector = false,
+        fermi_energy = -10.0,
+        temperature = 0.0,
+        gamma_intra_ev = 0.05,
+        gamma_inter_ev = 0.0,
+        fs_kind = :gaussian,
+        eta_fs_ev = 0.02,
+    )
+    @test any(!isfinite, lor_pole[:, 1:2, 1:2, 2])
+
+    # P0-07: Subnormal gamma_intra_ev = 1e-310 preserves 0 / 1e-310 == 0.0 (no 0 * Inf == NaN)
+    lt_conv_sub = R.linear_transport_response(
+        g3;
+        projector = false,
+        fermi_energies = [0.0],
+        temperature = 0.0,
+        gamma_intra_ev = 1.0e-310,
+        gamma_inter_ev = 0.05,
+        fs_kind = :gaussian,
+        eta_fs_ev = 0.01,
+    )
+    lt_proj_sub = R.linear_transport_response(
+        g3;
+        projector = true,
+        fermi_energies = [0.0],
+        temperature = 0.0,
+        gamma_intra_ev = 1.0e-310,
+        gamma_inter_ev = 0.05,
+        fs_kind = :gaussian,
+        eta_fs_ev = 0.01,
+    )
+    @test all(isfinite, lt_conv_sub)
+    @test all(iszero, lt_conv_sub[:, :, :, 1])
+    @test all(iszero, lt_proj_sub[:, :, :, 1])
+    @test lt_conv_sub ≈ lt_proj_sub atol = 1e-30 rtol = 1e-13
+
+    lor_conv_sub = R.linear_optical_response(
+        g3,
+        [0.0];
+        projector = false,
+        fermi_energy = 0.0,
+        temperature = 0.0,
+        gamma_intra_ev = 1.0e-310,
+        gamma_inter_ev = 0.05,
+        fs_kind = :gaussian,
+        eta_fs_ev = 0.01,
+    )
+    lor_proj_sub = R.linear_optical_response(
+        g3,
+        [0.0];
+        projector = true,
+        fermi_energy = 0.0,
+        temperature = 0.0,
+        gamma_intra_ev = 1.0e-310,
+        gamma_inter_ev = 0.05,
+        fs_kind = :gaussian,
+        eta_fs_ev = 0.01,
+    )
+    # In complex arithmetic 0.0 / ComplexF64(1e-310, 0.0) yields NaN + 0.0im;
+    # conventional must NOT skip it and must match projector's NaN propagation identically.
+    @test isnan.(real.(lor_conv_sub[:, :, :, 1])) == isnan.(real.(lor_proj_sub[:, :, :, 1]))
+    @test all(isnan, real.(lor_conv_sub[:, :, :, 1]))
+    @test lor_conv_sub[:, :, :, 2:3] ≈ lor_proj_sub[:, :, :, 2:3] atol = 1e-30 rtol = 1e-13
+
+    # Commit 1.5c: 1D conventional LOR & LT parity against zero-padded 3D reference + projector rejection
+    nb1 = length(energies)
+    conn1 = reshape(conn2[:, :, 1], nb1, nb1, 1)
+    cov1 = reshape(cov2[:, :, 1], nb1, nb1, 1)
+    curv1 = reshape(curv2[:, :, 1, 1], nb1, nb1, 1, 1)
+    conn3_from1 = zeros(ComplexF64, nb1, nb1, 3);
+    conn3_from1[:, :, 1] .= conn2[:, :, 1]
+    cov3_from1 = zeros(ComplexF64, nb1, nb1, 3);
+    cov3_from1[:, :, 1] .= cov2[:, :, 1]
+    curv3_from1 = zeros(ComplexF64, nb1, nb1, 3, 3);
+    curv3_from1[:, :, 1, 1] .= curv2[:, :, 1, 1]
+    g1 = ME.SpectralResponseGeometry(energies, vecs, conn1, cov1, curv1, blocks)
+    g3_from1 =
+        ME.SpectralResponseGeometry(energies, vecs, conn3_from1, cov3_from1, curv3_from1, blocks)
+    lor1 = R.linear_optical_response(
+        g1,
+        [0.4, 0.9];
+        projector = false,
+        fermi_energy = 0.0,
+        temperature = 300.0,
+        gamma_intra_ev = 0.05,
+        gamma_inter_ev = 0.05,
+    )
+    lor3_1 = R.linear_optical_response(
+        g3_from1,
+        [0.4, 0.9];
+        projector = false,
+        fermi_energy = 0.0,
+        temperature = 300.0,
+        gamma_intra_ev = 0.05,
+        gamma_inter_ev = 0.05,
+    )
+    @test lor1 ≈ lor3_1 atol = 1e-30 rtol = 1e-13
+    lt1 = R.linear_transport_response(
+        g1;
+        projector = false,
+        fermi_energies = [-0.5, 0.0, 0.5],
+        temperature = 300.0,
+        gamma_intra_ev = 0.05,
+        gamma_inter_ev = 0.05,
+    )
+    lt3_1 = R.linear_transport_response(
+        g3_from1;
+        projector = false,
+        fermi_energies = [-0.5, 0.0, 0.5],
+        temperature = 300.0,
+        gamma_intra_ev = 0.05,
+        gamma_inter_ev = 0.05,
+    )
+    @test lt1 ≈ lt3_1 atol = 1e-30 rtol = 1e-13
+    @test_throws DimensionMismatch R.linear_optical_response(
+        g1,
+        [0.4];
+        projector = true,
+        fermi_energy = 0.0,
+        temperature = 300.0,
+        gamma_intra_ev = 0.05,
+        gamma_inter_ev = 0.05,
+    )
+    @test_throws DimensionMismatch R.linear_transport_response(
+        g1;
+        projector = true,
+        fermi_energies = [0.0],
+        temperature = 300.0,
+        gamma_intra_ev = 0.05,
+        gamma_inter_ev = 0.05,
+    )
+
+    # Commit 1.5c (P0-07 & New P1 #2): Exact floating-point propagation counterexamples
+    # (1) LOR conventional Drude: E=1, mu=0, T=0, eta=0.01, gamma=0.05, omega=0, v=1e200 -> 0*Inf = NaN
+    g_vbig = ME.SpectralResponseGeometry(
+        [1.0],
+        reshape(ComplexF64[1.0], 1, 1),
+        zeros(ComplexF64, 1, 1, 3),
+        reshape(ComplexF64[1.0e200, 0.0, 0.0], 1, 1, 3),
+        zeros(ComplexF64, 1, 1, 3, 3),
+        [1:1],
+    )
+    lor_vbig = R.linear_optical_response(
+        g_vbig,
+        [0.0];
+        projector = false,
+        fermi_energy = 0.0,
+        temperature = 0.0,
+        gamma_intra_ev = 0.05,
+        gamma_inter_ev = 0.05,
+        fs_kind = :gaussian,
+        eta_fs_ev = 0.01,
+    )
+    @test isnan(real(lor_vbig[1, 1, 1, 1]))
+
+    # (2) LT conventional Drude: E=mu=0, T=0, eta=1e-30, gamma=1e-308, v=1e-5 -> finite (no premature Inf)
+    g_lt_ext = ME.SpectralResponseGeometry(
+        [0.0],
+        reshape(ComplexF64[1.0], 1, 1),
+        zeros(ComplexF64, 1, 1, 3),
+        reshape(ComplexF64[1.0e-5, 0.0, 0.0], 1, 1, 3),
+        zeros(ComplexF64, 1, 1, 3, 3),
+        [1:1],
+    )
+    lt_ext = R.linear_transport_response(
+        g_lt_ext;
+        projector = false,
+        fermi_energies = [0.0],
+        temperature = 0.0,
+        gamma_intra_ev = 1.0e-308,
+        gamma_inter_ev = 0.05,
+        fs_kind = :gaussian,
+        eta_fs_ev = 1.0e-30,
+    )
+    lt_ext_proj = R.linear_transport_response(
+        g_lt_ext;
+        projector = true,
+        fermi_energies = [0.0],
+        temperature = 0.0,
+        gamma_intra_ev = 1.0e-308,
+        gamma_inter_ev = 0.05,
+        fs_kind = :gaussian,
+        eta_fs_ev = 1.0e-30,
+    )
+    @test isfinite(lt_ext[1, 1, 1, 1])
+    @test lt_ext[1, 1, 1, 1] ≈ lt_ext_proj[1, 1, 1, 1] rtol = 1e-13
+
+    # (3) LT interband (conventional & projector): T=0, mu=0, E=(1, 1e200) zero-occ pair returns 0, not NaN
+    conn_bg = zeros(ComplexF64, 2, 2, 3)
+    conn_bg[1, 2, 1] = 0.3 + 0.1im;
+    conn_bg[2, 1, 1] = 0.3 - 0.1im
+    conn_bg[1, 2, 2] = 0.2im;
+    conn_bg[2, 1, 2] = -0.2im
+    g_big_gap = ME.SpectralResponseGeometry(
+        [1.0, 1.0e200],
+        Matrix{ComplexF64}(I, 2, 2),
+        conn_bg,
+        zeros(ComplexF64, 2, 2, 3),
+        zeros(ComplexF64, 2, 2, 3, 3),
+        [1:1, 2:2],
+    )
+    for is_proj in (false, true)
+        lt_bg = R.linear_transport_response(
+            g_big_gap;
+            projector = is_proj,
+            fermi_energies = [0.0],
+            temperature = 0.0,
+            gamma_intra_ev = 0.05,
+            gamma_inter_ev = 0.05,
+            fs_kind = :gaussian,
+            eta_fs_ev = 0.01,
+        )
+        @test all(isfinite, lt_bg)
+        @test all(iszero, lt_bg[:, :, :, 2])
+        @test all(iszero, lt_bg[:, :, :, 3])
+        @test all(iszero, lt_bg[:, :, :, 4])
+    end
+
+    # Commit 1.5d (§3.2 P0-07): LOR conventional Drude degenerate-block 1e154 must match frozen per-m finite sum
+    cov_deg = zeros(ComplexF64, 2, 2, 3)
+    cov_deg[1:2, 1:2, 1] .= 1.0e154
+    g_deg = ME.SpectralResponseGeometry(
+        [0.0, 0.0],
+        Matrix{ComplexF64}(I, 2, 2),
+        zeros(ComplexF64, 2, 2, 3),
+        cov_deg,
+        zeros(ComplexF64, 2, 2, 3, 3),
+        [1:2],
+    )
+    lor_deg = R.linear_optical_response(
+        g_deg,
+        [0.0];
+        projector = false,
+        fermi_energy = 0.0,
+        temperature = 0.0,
+        gamma_intra_ev = 0.05,
+        gamma_inter_ev = 0.05,
+        fs_kind = :gaussian,
+        eta_fs_ev = 0.01,
+    )
+    factor_ref = R.RESPONSE_CHARGE_C^2 / R.RESPONSE_HBAR_JS * 1e-20
+    deriv_ref = R.response_fermi_derivative(0.0, 0.0, 0.0, :gaussian, 0.01)
+    expected_deg = 0.0 + 0.0im
+    for _ in 1:2, _ in 1:2
+        w_nm = factor_ref * deriv_ref * real(ComplexF64(1.0e154) * ComplexF64(1.0e154))
+        expected_deg += w_nm / (0.05 - 0.0im)
+    end
+    @test isfinite(real(lor_deg[1, 1, 1, 1]))
+    @test lor_deg[1, 1, 1, 1] == expected_deg
+
+    # Commit 1.5d (§3.3 P0-07): LT conventional Drude extreme velocity weight matches projector / frozen Inf
+    g_lt_wbig = ME.SpectralResponseGeometry(
+        [0.0],
+        reshape(ComplexF64[1.0], 1, 1),
+        zeros(ComplexF64, 1, 1, 3),
+        reshape(ComplexF64[1.0e150, 0.0, 0.0], 1, 1, 3),
+        zeros(ComplexF64, 1, 1, 3, 3),
+        [1:1],
+    )
+    lt_wbig_conv = R.linear_transport_response(
+        g_lt_wbig;
+        projector = false,
+        fermi_energies = [0.0],
+        temperature = 0.0,
+        gamma_intra_ev = 1.0e50,
+        gamma_inter_ev = 0.05,
+        fs_kind = :gaussian,
+        eta_fs_ev = 1.0e-50,
+    )
+    lt_wbig_proj = R.linear_transport_response(
+        g_lt_wbig;
+        projector = true,
+        fermi_energies = [0.0],
+        temperature = 0.0,
+        gamma_intra_ev = 1.0e50,
+        gamma_inter_ev = 0.05,
+        fs_kind = :gaussian,
+        eta_fs_ev = 1.0e-50,
+    )
+    @test isinf(lt_wbig_conv[1, 1, 1, 1])
+    @test lt_wbig_conv[1, 1, 1, 1] == lt_wbig_proj[1, 1, 1, 1]
+
+    # Commit 1.5d (§3.6 New P0): LOR offset-axis photon_energies matches 1-based Vector bit-for-bit
+    photons_1b = [0.25, 0.75, 1.4]
+    photons_0b = ZeroBasedPhotonVec(photons_1b)
+    for is_proj in (false, true)
+        lor_1b = R.linear_optical_response(
+            g3,
+            photons_1b;
+            projector = is_proj,
+            fermi_energy = 0.0,
+            temperature = 300.0,
+            gamma_intra_ev = 0.05,
+            gamma_inter_ev = 0.05,
+        )
+        lor_0b = R.linear_optical_response(
+            g3,
+            photons_0b;
+            projector = is_proj,
+            fermi_energy = 0.0,
+            temperature = 300.0,
+            gamma_intra_ev = 0.05,
+            gamma_inter_ev = 0.05,
+        )
+        @test lor_0b == lor_1b
+    end
+end
 end # module OrbitalRegularizationTests

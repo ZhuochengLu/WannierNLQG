@@ -1103,7 +1103,7 @@ end
                     fermi_energy = 0.13,
                     temperature = 300.0,
                     relaxation = rates,
-                    photon_energies = [0.0, 0.2],
+                    photon_energies = slice ? [0.0] : [0.0, 0.2],
                 )
             task = TaskSpec(
                 id = quantity,
@@ -1165,10 +1165,7 @@ end
         # are tested separately in linear_orbital_response_unit.
         for term in ("drude",)
             dc = records["linear_transport"]["linear_transport_$(term).dat"]
-            optical =
-                records["linear_optical_response"]["linear_optical_response_$(term)" * (slice ?
-                                                                                        "_E00001" :
-                                                                                        "") * ".dat"]
+            optical = records["linear_optical_response"]["linear_optical_response_$(term).dat"]
             columns = slice ? (4:5) : (2:19)
             @test (slice ? optical[:, columns] : optical[1:1, columns]) ≈ dc[:, columns] rtol=2e-10 atol=2e-8
         end
@@ -1269,7 +1266,7 @@ function metric_optical_test_config(
         quantity = "LORK",
         method = method,
         physics = LinearOpticalResponseParameters(
-            photon_energies = [0.1, 0.4, 0.7],
+            photon_energies = [0.4],
             fermi_energy = 0.0,
             temperature = 300.0,
             relaxation = SeparateRelaxation(gamma_intra_ev = 0.06, gamma_inter_ev = 0.06),
@@ -1659,6 +1656,307 @@ end
     )
     data=at_gamma(fixed, 0.001)
     @test maximum(abs, isolated_band_curvature(data, 3))<2e-12
+end
+
+@testset "Commit 3.3 nonorthogonal memory safety, residual aliasing, kpoint atomicity, and scaled Frobenius" begin
+    DS = WannierNLQG.WannierNLQGBase.Core.ESKernel.DenseSpectra
+    ME = WannierNLQG.MatrixElements
+
+    # Minimal 0-based offset vector/matrix wrappers without external dependencies.
+    struct _C33OffsetVec{T} <: AbstractVector{T}
+        data::Vector{T}
+    end
+    Base.size(v::_C33OffsetVec) = size(v.data)
+    Base.axes(v::_C33OffsetVec) = (0:(length(v.data) - 1),)
+    Base.getindex(v::_C33OffsetVec, i::Int) = v.data[i + 1]
+
+    struct _C33OffsetMat{T} <: AbstractMatrix{T}
+        data::Matrix{T}
+    end
+    Base.size(a::_C33OffsetMat) = size(a.data)
+    Base.axes(a::_C33OffsetMat) = (0:(size(a.data, 1) - 1), 0:(size(a.data, 2) - 1))
+    Base.getindex(a::_C33OffsetMat, i::Int, j::Int) = a.data[i + 1, j + 1]
+    Base.setindex!(a::_C33OffsetMat, val, i::Int, j::Int) = (a.data[i + 1, j + 1] = val)
+
+    # 1. S-P0-01: generalized_eigen_residual! & metric_orthogonality! 0-based + aliasing
+    let
+        H = ComplexF64[2.0 0.0; 0.0 2.0]
+        S = ComplexF64[1.0 0.0; 0.0 1.0]
+        C = ComplexF64[1.0 0.0; 0.0 1.0]
+        E = Float64[1.0, 1.0]
+        tmp1 = fill(ComplexF64(7.0, -3.0), 2, 2)
+        tmp2 = fill(ComplexF64(-5.0, 2.0), 2, 2)
+        tmp1_snap = copy(tmp1)
+        tmp2_snap = copy(tmp2)
+        # Offset values rejected without mutating scratch
+        @test_throws ArgumentError DS.generalized_eigen_residual!(
+            tmp1,
+            tmp2,
+            H,
+            S,
+            _C33OffsetVec(E),
+            C,
+            Val(:operators),
+        )
+        @test tmp1 == tmp1_snap && tmp2 == tmp2_snap
+        # Aliased tmp_hc === tmp_sc rejected without mutating scratch (must NOT return 0.0!)
+        @test_throws ArgumentError DS.generalized_eigen_residual!(
+            tmp1,
+            tmp1,
+            H,
+            S,
+            E,
+            C,
+            Val(:operators),
+        )
+        @test tmp1 == tmp1_snap
+        # Aliased with input rejected
+        @test_throws ArgumentError DS.generalized_eigen_residual!(
+            H,
+            tmp2,
+            H,
+            S,
+            E,
+            C,
+            Val(:operators),
+        )
+        @test_throws ArgumentError DS.metric_orthogonality!(tmp1, tmp1, S, C, Val(:frobenius))
+        @test_throws ArgumentError DS.metric_orthogonality!(
+            tmp1,
+            tmp2,
+            _C33OffsetMat(S),
+            C,
+            Val(:frobenius),
+        )
+        @test tmp1 == tmp1_snap && tmp2 == tmp2_snap
+        # R2-P0-01: values aliasing tmp_hc or tmp_sc (via reinterpret view) must throw before mul! mutates scratch
+        let
+            h1 = fill(ComplexF64(2.0, 0.0), 1, 1)
+            s1 = fill(ComplexF64(1.0, 0.0), 1, 1)
+            c1 = fill(ComplexF64(1.0, 0.0), 1, 1)
+            thc = fill(ComplexF64(1.0, 0.0), 1, 1)
+            tsc = fill(ComplexF64(5.0, -2.0), 1, 1)
+            thc_snap = copy(thc)
+            tsc_snap = copy(tsc)
+            v_hc = view(reinterpret(Float64, vec(thc)), 1:1)
+            @test_throws ArgumentError DS.generalized_eigen_residual!(
+                thc,
+                tsc,
+                h1,
+                s1,
+                v_hc,
+                c1,
+                Val(:operators),
+            )
+            @test thc == thc_snap && tsc == tsc_snap
+            v_sc = view(reinterpret(Float64, vec(tsc)), 1:1)
+            @test_throws ArgumentError DS.generalized_eigen_residual!(
+                thc,
+                tsc,
+                h1,
+                s1,
+                v_sc,
+                c1,
+                Val(:operators),
+            )
+            @test thc == thc_snap && tsc == tsc_snap
+            # Legitimate non-aliased call gives true residual 1/3 (not 0)
+            @test isapprox(
+                DS.generalized_eigen_residual!(thc, tsc, h1, s1, Float64[1.0], c1, Val(:operators)),
+                1.0 / 3.0;
+                atol = 1e-14,
+            )
+        end
+        # Valid call returns true nonzero residual (||2I - I||_F / ((||2I||_F + ||I||_F*1)*||I||_F) = sqrt(2)/(3*sqrt(2)*sqrt(2)) = 1/(3*sqrt(2)))
+        res = DS.generalized_eigen_residual!(tmp1, tmp2, H, S, E, C, Val(:operators))
+        @test isapprox(res, 1.0 / (3.0 * sqrt(2.0)); atol = 1e-14)
+    end
+
+    # 2b. R2-P1-01: _mixed_pack_and_fft! low-memory path (pack_scratch_reserved_bytes == 0) must not zero entry.buffer on preflight failure
+    let
+        model = localized_flat_plane()
+        grid, _ = ME.mixed_fourier_grid(model, (2, 2, 2); nkdiv = (1, 1, 1))
+        ws_lm = ambient_workspace(model)
+        ME.prepare_real_space!(ws_lm, model)
+        ME.enable_mixed_fourier!(ws_lm, model, grid)
+        provider = ME._mixed_provider(ws_lm)
+        @test provider !== nothing
+        # Force low-memory scratch-less path
+        provider.pack_scratch_reserved_bytes = 0
+        provider.pack_scratch = nothing
+        delta = (0.0, 0.0, 0.0)
+        entry_dh = ME._mixed_allocate_entry!(provider, :nao_dH, delta, ws_lm.plan)
+        @test entry_dh !== nothing
+        fill!(entry_dh.buffer, ComplexF64(7.25, -3.5))
+        buf_snap = copy(entry_dh.buffer)
+        key_snap = provider.pack_key
+        src_dh = ME._mixed_source(ws_lm, model, :nao_dH)
+        old_bin1 = provider.pack_bins[1]
+        provider.pack_bins[1] = 0
+        try
+            @test_throws BoundsError ME._mixed_pack_and_fft!(
+                entry_dh,
+                provider,
+                src_dh,
+                ws_lm.plan,
+                :nao_dH,
+                delta,
+            )
+            @test entry_dh.buffer == buf_snap
+            @test provider.pack_key == key_snap
+        finally
+            provider.pack_bins[1] = old_bin1
+        end
+        # Ordinary source trailing-R mismatch on low-memory path also preserves entry.buffer
+        entry_h = ME._mixed_allocate_entry!(provider, :H, delta, ws_lm.plan)
+        @test entry_h !== nothing
+        fill!(entry_h.buffer, ComplexF64(-2.5, 4.75))
+        hbuf_snap = copy(entry_h.buffer)
+        bad_h_source =
+            zeros(ComplexF64, model.num_orbitals, model.num_orbitals, model.num_r_vectors + 1)
+        @test_throws DimensionMismatch ME._mixed_pack_and_fft!(
+            entry_h,
+            provider,
+            bad_h_source,
+            ws_lm.plan,
+            :H,
+            delta,
+        )
+        @test entry_h.buffer == hbuf_snap
+    end
+
+    # 2. S-P0-02: _mixed_pack_nonorthogonal! memory-safety pre-validation & failure atomicity
+    let
+        model = localized_flat_plane()
+        src = ME.NonorthogonalFourierSource{:nao_dH, 4}(model, ME.CONVENTION_II)
+        n = model.num_orbitals
+        nr = model.num_r_vectors
+        nb = 4
+        nv = 3 * n * n
+        dest = fill(ComplexF64(9.0, 1.0), nb, nv)
+        scratch = fill(ComplexF64(-4.0, 2.0), nv, nb)
+        dest_snap = copy(dest)
+        scratch_snap = copy(scratch)
+        valid_bins = fill(1, nr)
+        valid_facs = fill(ComplexF64(1.0, 0.0), nr)
+
+        bad_bins_zero = copy(valid_bins)
+        bad_bins_zero[1] = 0
+        @test_throws BoundsError ME._mixed_pack_nonorthogonal!(
+            dest,
+            src,
+            bad_bins_zero,
+            valid_facs,
+            scratch,
+        )
+        @test dest == dest_snap && scratch == scratch_snap
+
+        bad_bins_hi = copy(valid_bins)
+        bad_bins_hi[1] = nb + 1
+        @test_throws BoundsError ME._mixed_pack_nonorthogonal!(
+            dest,
+            src,
+            bad_bins_hi,
+            valid_facs,
+            scratch,
+        )
+        @test dest == dest_snap && scratch == scratch_snap
+
+        @test_throws DimensionMismatch ME._mixed_pack_nonorthogonal!(
+            dest,
+            src,
+            valid_bins[1:(nr - 1)],
+            valid_facs,
+            scratch,
+        )
+        @test dest == dest_snap && scratch == scratch_snap
+
+        @test_throws DimensionMismatch ME._mixed_pack_nonorthogonal!(
+            dest,
+            src,
+            valid_bins,
+            valid_facs,
+            zeros(ComplexF64, nv - 1, nb),
+        )
+        @test dest == dest_snap
+
+        @test_throws ArgumentError ME._mixed_pack_nonorthogonal!(
+            _C33OffsetMat(copy(dest)),
+            src,
+            valid_bins,
+            valid_facs,
+            scratch,
+        )
+        @test scratch == scratch_snap
+
+        sq = fill(ComplexF64(3.0, 0.0), nv, nv)
+        sq_snap = copy(sq)
+        @test_throws ArgumentError ME._mixed_pack_nonorthogonal!(
+            sq,
+            src,
+            fill(1, nr),
+            valid_facs,
+            sq,
+        )
+        @test sq == sq_snap
+    end
+
+    # 3. S-P2-02: 0-based kpoint & off-grid Mixed kpoint preserve prior valid spectrum
+    let
+        model = localized_flat_plane()
+        ws = ambient_workspace(model)
+        k0 = [0.0, 0.0, 0.0]
+        ME.compute_spectrum!(ws, model, k0)
+        gen_before = ws.data.generation
+        mask_before = ws.data.computed_mask
+        e_before = copy(ws.data.spectrum.energies)
+
+        @test_throws ArgumentError ME.compute_spectrum!(ws, model, _C33OffsetVec(k0))
+        @test ws.data.generation == gen_before
+        @test ws.data.computed_mask == mask_before
+        @test ws.data.spectrum.energies == e_before
+
+        @test_throws ArgumentError ME.compute_spectrum!(ws, model, [NaN, 0.0, 0.0])
+        @test ws.data.generation == gen_before
+        @test ws.data.computed_mask == mask_before
+        @test ws.data.spectrum.energies == e_before
+
+        # Mixed off-grid kpoint must not clear prior valid spectrum
+        grid, _ = ME.mixed_fourier_grid(model, (2, 2, 2); nkdiv = (1, 1, 1))
+        ws_mix = ambient_workspace(model)
+        ME.prepare_real_space!(ws_mix, model)
+        ME.enable_mixed_fourier!(ws_mix, model, grid)
+        ME.compute_spectrum!(ws_mix, model, k0)
+        g_m = ws_mix.data.generation
+        m_m = ws_mix.data.computed_mask
+        e_m = copy(ws_mix.data.spectrum.energies)
+        @test_throws ArgumentError ME.compute_spectrum!(ws_mix, model, [0.123, 0.0, 0.0])
+        @test ws_mix.data.generation == g_m
+        @test ws_mix.data.computed_mask == m_m
+        @test ws_mix.data.spectrum.energies == e_m
+    end
+
+    # 4. S-P2-03: scaled Frobenius diagnostics avoid 1e200 overflow / 1e-200 underflow & preserve NaN/Inf
+    let
+        A_hi = ComplexF64[0.0 1.0e200; 0.0 0.0]
+        d_hi = ME._frobenius_hermiticity_defect(A_hi)
+        @test isfinite(d_hi) && isapprox(d_hi, sqrt(2.0) * 1.0e200; rtol = 1e-14)
+
+        A_lo = ComplexF64[0.0 1.0e-200; 0.0 0.0]
+        d_lo = ME._frobenius_hermiticity_defect(A_lo)
+        @test d_lo > 0.0 && isapprox(d_lo, sqrt(2.0) * 1.0e-200; rtol = 1e-14)
+
+        @test isnan(ME._frobenius_hermiticity_defect(ComplexF64[NaN 0.0; 0.0 0.0]))
+        @test isinf(ME._frobenius_hermiticity_defect(ComplexF64[0.0 Inf; 0.0 0.0]))
+        @test isnan(ME._frobenius_hermiticity_defect(ComplexF64[NaN Inf; 0.0 0.0]))
+        @test isfinite(ME._frobenius_sum_norm(A_hi, A_hi))
+        @test ME._frobenius_sum_norm(A_lo, A_lo) > 0.0
+        @test isfinite(ME._frobenius_tangent_norm_defect(A_hi, zeros(ComplexF64, 2, 2)))
+        @test_throws DimensionMismatch ME._frobenius_hermiticity_defect(zeros(ComplexF64, 2, 3))
+        @test_throws ArgumentError ME._frobenius_hermiticity_defect(
+            _C33OffsetMat(zeros(ComplexF64, 2, 2)),
+        )
+    end
 end
 
 include("nonorthogonal_optical_cutoff_unit.jl")

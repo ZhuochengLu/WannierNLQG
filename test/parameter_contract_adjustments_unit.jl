@@ -325,7 +325,6 @@ case!("internal_algorithm_and_stage_budget_boundary") do
         solver = W.WannierizationSolverConfig(stage_controls = controls)
         expected = W.WannierizationAccelerationConfig(
             schedule = :two_stage,
-            strategy = :fixed,
             disentanglement_max_steps = z_steps,
             localization_max_steps = u_steps,
             disentanglement_objective_tolerance = controls.dis_conv_tol,

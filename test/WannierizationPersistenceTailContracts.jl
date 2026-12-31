@@ -87,32 +87,6 @@
     close(symmetry_disabled_io)
     @test !occursin("[TB SYMMETRY]", read(symmetry_disabled_log, String))
 
-    disabled_config =
-        modified_wannierization_config(output_config; num_print_cycles = 0, num_dump_cycles = 0)
-    disabled_paths = Base.invokelatest(
-        extension.OperatorExport._wannierization_output_paths,
-        joinpath(directory, "disabled.wannierization.h5"),
-    )
-    disabled_log = joinpath(directory, "disabled-observer.out")
-    disabled_io = open(disabled_log, "w")
-    disabled_observer = Base.invokelatest(
-        extension.OperatorExport._wannierization_observer,
-        disabled_config,
-        fixture.representation,
-        disabled_paths,
-        disabled_io,
-    )
-    Base.invokelatest(
-        disabled_observer,
-        snapshot,
-        something(result.restart_state),
-        result.history,
-        result.diagnostics,
-    )
-    close(disabled_io)
-    @test !isfile(disabled_paths.checkpoint)
-    @test isempty(read(disabled_log, String))
-
     in_progress = WANNIERIZATION.WannierizationResult(
         WANNIERIZATION.IN_PROGRESS_CHECKPOINT,
         result.v_matrix,

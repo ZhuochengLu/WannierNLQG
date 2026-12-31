@@ -100,12 +100,25 @@ function _inverse_mp_fourier(values::Array{ComplexF64, N}, chk::WannierCHK) wher
     size(values, N) == chk.num_kpts ||
         throw(ArgumentError("k-last matrix field has incompatible k-point count"))
     r_vectors = _mp_residue_vectors(chk.mp_grid)
-    output = zeros(ComplexF64, Base.front(size(values))..., size(r_vectors, 2))
-    output_matrix = reshape(output, :, size(r_vectors, 2))
-    input_matrix = reshape(values, :, chk.num_kpts)
-    for r_index in axes(r_vectors, 2), kpoint in 1:chk.num_kpts
-        phase = cis(-2.0 * pi * dot(@view(chk.kpt_red[kpoint, :]), @view(r_vectors[:, r_index])))
-        @views output_matrix[:, r_index] .+= phase .* input_matrix[:, kpoint] ./ chk.num_kpts
+    nr = size(r_vectors, 2)
+    nk = chk.num_kpts
+    output = zeros(ComplexF64, Base.front(size(values))..., nr)
+    output_matrix = reshape(output, :, nr)
+    input_matrix = reshape(values, :, nk)
+    nrows = size(input_matrix, 1)
+    kpts = chk.kpt_red
+    @inbounds for r_index in 1:nr
+        rx = r_vectors[1, r_index]
+        ry = r_vectors[2, r_index]
+        rz = r_vectors[3, r_index]
+        for kpoint in 1:nk
+            phase = cis(
+                -2.0 * pi * (kpts[kpoint, 1] * rx + kpts[kpoint, 2] * ry + kpts[kpoint, 3] * rz),
+            )
+            for row in 1:nrows
+                output_matrix[row, r_index] += phase * input_matrix[row, kpoint] / nk
+            end
+        end
     end
     return r_vectors, output
 end
@@ -233,6 +246,7 @@ function build_wannier_tight_binding_model(
     wigner_seitz_search_size::Int = 3,
     construction_diagnostics::Union{Nothing, AbstractDict} = nothing,
     construction_policy::Symbol = :standard,
+    precomputed_links::Union{Nothing, Array{ComplexF64, 4}} = nothing,
 )
     validate_ordinary_construction_policy(construction_policy)
     result.wannier_chk === nothing &&
@@ -254,30 +268,57 @@ function build_wannier_tight_binding_model(
         throw(ArgumentError("authoritative Hamiltonian is not qualified for TB construction"))
     mmn.num_bands == chk.num_bands && mmn.num_kpts == chk.num_kpts ||
         throw(ArgumentError("MMN dimensions do not match the SAWF checkpoint"))
-    hamiltonian_q = zeros(ComplexF64, chk.num_orbitals, chk.num_orbitals, chk.num_kpts)
-    for kpoint in 1:chk.num_kpts
+    nb, nw, nk = chk.num_bands, chk.num_orbitals, chk.num_kpts
+    hamiltonian_q = Array{ComplexF64, 3}(undef, nw, nw, nk)
+    temp_wb = Matrix{ComplexF64}(undef, nw, nb)
+    for kpoint in 1:nk
         gauge = @view chk.v_matrix[:, :, kpoint]
-        hamiltonian_q[:, :, kpoint] .=
-            gauge' * (@view band_hamiltonian.matrices_ev[:, :, kpoint]) * gauge
+        mul!(temp_wb, gauge', @view(band_hamiltonian.matrices_ev[:, :, kpoint]))
+        mul!(@view(hamiltonian_q[:, :, kpoint]), temp_wb, gauge)
     end
     weights = if result.restart_state === nothing
         _tight_binding_mmn_weights(chk, mmn)
     else
         _tight_binding_saved_stencil_weights(chk, mmn, result.restart_state.stencil)
     end
-    position_q = zeros(ComplexF64, chk.num_orbitals, chk.num_orbitals, 3, chk.num_kpts)
-    for kpoint in 1:chk.num_kpts, neighbor in 1:mmn.num_neighbors
-        target = mmn.neighbors[neighbor, kpoint]
-        overlap =
-            @view(chk.v_matrix[:, :, kpoint])' *
-            @view(mmn.data[:, :, neighbor, kpoint]) *
-            @view(chk.v_matrix[:, :, target])
-        displacement = _tight_binding_mmn_displacement(chk, mmn, neighbor, kpoint)
-        b_cartesian = transpose(chk.recip_lattice) * displacement
-        overlap .*= transpose(cis.(chk.wannier_centers_cart * b_cartesian))
-        for direction in 1:3
-            @views position_q[:, :, direction, kpoint] .+=
-                1.0im * weights[neighbor] * b_cartesian[direction] .* overlap
+    use_precomputed =
+        precomputed_links !== nothing && size(precomputed_links) == (nw, nw, mmn.num_neighbors, nk)
+    position_q = zeros(ComplexF64, nw, nw, 3, nk)
+    overlap = Matrix{ComplexF64}(undef, nw, nw)
+    center_phases = Vector{ComplexF64}(undef, nw)
+    for kpoint in 1:nk
+        v_source = @view chk.v_matrix[:, :, kpoint]
+        for neighbor in 1:mmn.num_neighbors
+            if use_precomputed
+                copyto!(overlap, @view(precomputed_links[:, :, neighbor, kpoint]))
+            else
+                target = mmn.neighbors[neighbor, kpoint]
+                mul!(temp_wb, v_source', @view(mmn.data[:, :, neighbor, kpoint]))
+                mul!(overlap, temp_wb, @view(chk.v_matrix[:, :, target]))
+            end
+            displacement = _tight_binding_mmn_displacement(chk, mmn, neighbor, kpoint)
+            b_cartesian = transpose(chk.recip_lattice) * displacement
+            bx, by, bz = b_cartesian[1], b_cartesian[2], b_cartesian[3]
+            @inbounds for w in 1:nw
+                center_phases[w] = cis(
+                    chk.wannier_centers_cart[w, 1] * bx +
+                    chk.wannier_centers_cart[w, 2] * by +
+                    chk.wannier_centers_cart[w, 3] * bz,
+                )
+            end
+            @inbounds for col in 1:nw
+                cp = center_phases[col]
+                for row in 1:nw
+                    overlap[row, col] *= cp
+                end
+            end
+            w_n = weights[neighbor]
+            for direction in 1:3
+                prefactor = ComplexF64(0.0, w_n * b_cartesian[direction])
+                @inbounds for col in 1:nw, row in 1:nw
+                    position_q[row, col, direction, kpoint] += prefactor * overlap[row, col]
+                end
+            end
         end
     end
     transform_audit = Dict{String, Float64}()

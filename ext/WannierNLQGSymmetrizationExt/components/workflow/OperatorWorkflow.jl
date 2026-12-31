@@ -12,6 +12,16 @@ function symmetrize_wannier_operators(config::SymmetrizationConfig)
     input_evidence_before = _input_file_evidence(paths)
     source_tree_digest = _source_tree_sha256()
     context = _build_symmetrization_context(config, paths)
+    if paths.response_symmetry !== nothing &&
+       length(context.plan.operation_indices) < length(context.plan.operations)
+        subgroup_ops = [context.plan.operations[idx] for idx in context.plan.operation_indices]
+        _response_seitz_group_checks(subgroup_ops, RESPONSE_SEITZ_TRANSLATION_TOLERANCE)["pass"] ||
+            throw(
+                ArgumentError(
+                    "operation_indices with response_symmetry_file must form a closed Seitz subgroup",
+                ),
+            )
+    end
     auxiliary = _read_auxiliary_operator_inputs(paths)
     tb_result = _symmetrize_tight_binding_operators(context, config)
     checkpoint_center_tolerance = max(config.wannier_center_tolerance, config.projection_tolerance)
@@ -224,36 +234,60 @@ function symmetrize_wannier_operators(config::SymmetrizationConfig)
     input_evidence_after == input_evidence_before ||
         throw(ArgumentError("a scientific input changed during symmetrization"))
     bundle_digest = _sha256_file(paths.operator_bundle)
-    report_path = _write_symmetrization_report(
-        config,
-        paths.report,
-        Dict(
-            "status" => "PASS",
-            "wanniernlqg_version" => string(Base.pkgversion(WannierNLQG)),
-            "source_tree_sha256" => source_tree_digest,
-            "input_win" => context.input.source_path,
-            "input_files" => input_evidence_before,
-            "output_tb" => paths.output_tb,
-            "real_space_operator_bundle" => paths.operator_bundle,
-            "output_tb_source_identity" => scientific_file_identity(tb_observation),
-            "real_space_operator_bundle_sha256" => bundle_digest,
-            "operator_profile" => String(paths.families.profile),
-            "operator_inventory" => operator_storage_name.(inventory),
-            "selected_operation_count" => length(context.plan.operation_indices),
-            "operation_indices" => context.plan.operation_indices,
-            "original_num_r_vectors" => context.model.num_r_vectors,
-            "output_num_r_vectors" => output_model.num_r_vectors,
-            "generated_num_r_vectors" => tb_result.generated_num_r_vectors,
-            "validation" => validation_json,
-            "geometry" => geometry_metadata,
-            "hdf5_read_mode" => String(roundtrip.read_mode),
-        ),
+    response_symmetry_written = if paths.response_symmetry === nothing
+        nothing
+    else
+        _write_response_symmetry_artifact_from_symmetrization(
+            paths.response_symmetry,
+            paths.operator_bundle,
+            context.structure,
+            context.plan,
+            paths.win;
+            include_time_reversal = config.include_time_reversal,
+            symmetry_tolerance = config.symmetry_tolerance,
+            representation_tolerance = config.representation_tolerance,
+            storage = config.response_symmetry_representation_storage,
+            overwrite = config.overwrite,
+        )
+    end
+    report_payload = Dict{String, Any}(
+        "status" => "PASS",
+        "wanniernlqg_version" => string(Base.pkgversion(WannierNLQG)),
+        "source_tree_sha256" => source_tree_digest,
+        "input_win" => context.input.source_path,
+        "input_files" => input_evidence_before,
+        "output_tb" => paths.output_tb,
+        "real_space_operator_bundle" => paths.operator_bundle,
+        "output_tb_source_identity" => scientific_file_identity(tb_observation),
+        "real_space_operator_bundle_sha256" => bundle_digest,
+        "operator_profile" => String(paths.families.profile),
+        "operator_inventory" => operator_storage_name.(inventory),
+        "selected_operation_count" => length(context.plan.operation_indices),
+        "operation_indices" => context.plan.operation_indices,
+        "original_num_r_vectors" => context.model.num_r_vectors,
+        "output_num_r_vectors" => output_model.num_r_vectors,
+        "generated_num_r_vectors" => tb_result.generated_num_r_vectors,
+        "validation" => validation_json,
+        "geometry" => geometry_metadata,
+        "hdf5_read_mode" => String(roundtrip.read_mode),
     )
-    _write_sha256sums(
-        paths.checksums,
-        (paths.output_tb, paths.operator_bundle, report_path);
-        overwrite = config.overwrite,
-    )
+    checksum_outputs = String[paths.output_tb, paths.operator_bundle]
+    if response_symmetry_written !== nothing
+        report_payload["response_symmetry_file"] = response_symmetry_written.artifact_path
+        report_payload["response_symmetry_file_sha256"] =
+            _sha256_file(response_symmetry_written.artifact_path)
+        push!(checksum_outputs, response_symmetry_written.artifact_path)
+        if response_symmetry_written.sidecar_path !== nothing
+            report_payload["response_symmetry_representation_file"] =
+                response_symmetry_written.sidecar_path
+            report_payload["response_symmetry_representation_file_sha256"] =
+                _sha256_file(response_symmetry_written.sidecar_path)
+            push!(checksum_outputs, response_symmetry_written.sidecar_path)
+        end
+    end
+    report_path = _write_symmetrization_report(config, paths.report, report_payload)
+    push!(checksum_outputs, report_path)
+    _write_sha256sums(paths.checksums, checksum_outputs; overwrite = config.overwrite)
     return SymmetrizationResult(
         paths.output_tb,
         paths.operator_bundle,

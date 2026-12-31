@@ -262,14 +262,14 @@ function task_input_example_document(config)
     )
 end
 
-@testset "All 63 registered public configurations are text reachable" begin
+@testset "All 67 registered public configurations are text reachable" begin
     root = dirname(@__DIR__)
     paths = sort!([
         joinpath(directory, name) for
         (directory, _, names) in walkdir(joinpath(root, "examples", "tasks")) for
         name in names if endswith(name, ".jl")
     ])
-    @test length(paths) == 63
+    @test length(paths) == 67
     mktempdir() do directory
         combinations = Set{Tuple{String, String, String}}()
         for (index, path) in enumerate(paths)
@@ -335,7 +335,7 @@ end
                 push!(combinations, (expected.quantity, expected.method, expected.calculation))
             end
         end
-        @test length(combinations) == 63
+        @test length(combinations) == 67
     end
 end
 
@@ -1167,5 +1167,738 @@ end
     end
 end
 include("named_task_input_contracts.jl")
+
+# Write a minimal caller-owned localized scfout binary fixture for read-only header-probe and pending tests.
+function write_template_openmx_fixture(
+    path::AbstractString;
+    byte_order::Symbol = :little,
+    spin::Int = 0,
+    binary_version::Int = 3,
+    moment_order::Int = 1,
+    append_coordinates::Bool = false,
+)
+    write_values(stream, values) =
+        if byte_order == :little
+            write(stream, values)
+        elseif eltype(values) == Float64
+            write(stream, bswap.(reinterpret(UInt64, vec(values))))
+        else
+            write(stream, bswap.(vec(values)))
+        end
+    lattice = Diagonal([2.0, 3.0, 4.0])
+    overlap = [1.0 0.1; 0.1 1.2]
+    hopping = [0.02 0.01; 0.01 -0.03]
+    open(path, "w") do stream
+        header = Int32[1, spin + 4 * binary_version, 0, 0, 0, 0]
+        binary_version != 0 && push!(header, moment_order)
+        write_values(stream, header)
+        write_values(stream, zeros(Float64, 4))
+        write_values(stream, zeros(Int32, 4))
+        write_values(stream, Int32[2, 0, 1, 0])
+        write_values(stream, vcat(zeros(1, 3), Matrix(lattice)))
+        write_values(stream, vcat(zeros(1, 3), Matrix(2pi * inv(lattice))))
+        write_values(stream, vcat(0.0, [0.2, 0.6, 1.2]))
+        for _ in 0:spin
+            write_values(stream, Matrix(transpose(hopping)))
+        end
+        if spin == 3
+            for _ in 1:3
+                write_values(stream, zeros(2, 2))
+            end
+        end
+        write_values(stream, Matrix(transpose(overlap)))
+        for axis in 1:3, order in 1:moment_order
+            matrix = axis == 1 && order == 1 ? Matrix(Diagonal([0.05, 0.1])) : zeros(2, 2)
+            write_values(stream, Matrix(transpose(matrix)))
+        end
+        if binary_version != 0
+            for _ in 1:3
+                write_values(stream, zeros(2, 2))
+            end
+        end
+        for _ in 0:spin
+            write_values(stream, zeros(2, 2))
+        end
+        if binary_version != 0
+            write_values(stream, zeros(2, 2))
+            write_values(stream, zeros(2, 2))
+            write_values(stream, Int32[2])
+            write_values(stream, [-0.25, 300.0])
+            write_values(stream, zeros(Float64, 8))
+            write_values(stream, Int32[1])
+            write(stream, zeros(UInt8, 256))
+        end
+        if append_coordinates
+            write(
+                stream,
+                "\nFractional coordinates of the final structure\n***********************************************************\n***********************************************************\n\n1 X 0.1 0.2 0.3\n",
+            )
+        end
+    end
+    return path
+end
+
+@testset "Dynamic list_tasks, quick template CLI, and read-only --from-model" begin
+    all_rows = list_tasks()
+    @test !isempty(all_rows)
+    expected_quantities =
+        sort!(unique(String(R.quantity_symbol(d.quantity)) for d in R.TASK_DEFINITIONS))
+    @test [row.quantity for row in all_rows] == expected_quantities
+    kpath_rows = list_tasks(; sampling = "k_path")
+    @test [row.quantity for row in kpath_rows] == ["band_structure"]
+    @test only(kpath_rows).samplings == ["k_path"]
+    @test only(kpath_rows).symmetry_supported == false
+    openmx_rows = list_tasks(; source = "openmx")
+    @test all(row -> row.nonorthogonal_supported && !row.symmetry_supported, openmx_rows)
+    @test any(row -> row.quantity == "shift_current", openmx_rows)
+    @test !any(row -> row.quantity == "shift_spin_current", openmx_rows)
+    @test_throws ArgumentError list_tasks(; sampling = "invalid")
+    @test_throws ArgumentError list_tasks(; source = "invalid")
+
+    # CLI list-tasks table and pure-stdlib JSON output + argument validation.
+    json_output = R._format_list_tasks_json(list_tasks(; sampling = "bz_mesh", source = "openmx"))
+    parsed_json = JSON3.read(json_output)
+    @test length(parsed_json) == length(list_tasks(; sampling = "bz_mesh", source = "openmx"))
+    @test all(item -> item["nonorthogonal_supported"] == true, parsed_json)
+    @test R.task_input_cli(["list-tasks", "--sampling", "k_path"]) == 0
+    @test R.task_input_cli([
+        "list-tasks",
+        "--sampling",
+        "bz_mesh",
+        "--source",
+        "openmx",
+        "--json",
+    ]) == 0
+    @test_throws ArgumentError R.task_input_cli(["list-tasks", "--sampling"])
+    @test_throws ArgumentError R.task_input_cli(["list-tasks", "--sampling", "--json"])
+    @test_throws ArgumentError R.task_input_cli(["list-tasks", "--json", "--json"])
+    @test_throws ArgumentError R.task_input_cli(["list-tasks", "--unknown"])
+
+    mktempdir() do directory
+        # Backward compatibility: response options forbidden on preparation workflows.
+        @test_throws ArgumentError init_template(
+            joinpath(directory, "bad_wf.toml");
+            workflow = "wannierization",
+            tasks = "shift_current",
+        )
+
+        # Multi-task shared-axis template via CLI (--task comma and repeated) + roundtrip check.
+        multi_path = joinpath(directory, "multi_optical.toml")
+        @test R.task_input_cli([
+            "init",
+            multi_path,
+            "--task",
+            "shift_current,shg",
+            "--task",
+            "IC",
+        ]) == 0
+        multi_text = read(multi_path, String)
+        @test occursin("[response.tasks.shift_current]", multi_text)
+        @test occursin("[response.tasks.second_harmonic_generation]", multi_text)
+        @test occursin("[response.tasks.injection_current]", multi_text)
+        @test !occursin("Wannier90", multi_text)
+        multi_draft = read_task_input(multi_path)
+        @test multi_draft.metadata["status"] == "PENDING_REQUIRED_INPUT"
+        @test R.task_input_cli(["check", multi_path]) == 2
+        # Refuses overwrite by default in CLI and init_template.
+        @test_throws ArgumentError R.task_input_cli(["init", multi_path])
+        @test_throws ArgumentError init_template(multi_path; tasks = "SC")
+        # overwrite = true permits overwriting an independent template file.
+        init_template(multi_path; overwrite = true, tasks = "SC")
+        @test occursin("[response.tasks.shift_current]", read(multi_path, String))
+
+        # Mixed-axis template keeps placeholders task-local so filling them never hits unused shared keys.
+        mixed_path = joinpath(directory, "mixed_axes.toml")
+        init_template(mixed_path; tasks = ["linear_transport", "linear_optical_response"])
+        mixed_text = read(mixed_path, String)
+        @test occursin("Tasks use distinct physical axes", mixed_text)
+        @test occursin("# fermi_energies_ev =", mixed_text)
+        @test occursin("# photon_energies_ev =", mixed_text)
+        @test read_task_input(mixed_path).metadata["status"] == "PENDING_REQUIRED_INPUT"
+
+        for labels in ("AHCK", "LORK", "BCDCK", "BCQCK", "AHCK,LORK,BCDCK,BCQCK,SHCK,ACSHCK")
+            path = joinpath(directory, "$labels.toml")
+            @test R.task_input_cli(["init", path, "--task", labels, "--sampling", "k_slice"]) == 0
+            template = read(path, String)
+            for line in split(template, '\n')
+                occursin("energies_ev =", line) || continue
+                @test occursin("[<single ", line)
+                @test !occursin("...", line)
+            end
+            @test occursin("energies_ev =", template)
+            @test R.task_input_cli(["check", path]) == 2
+        end
+
+        @testset "Infer sampling from all requested tasks" begin
+            for labels in ("SHCK", "ACSHCK", "SHCK,ACSHCK")
+                path = joinpath(directory, "inferred_$labels.toml")
+                @test R.task_input_cli(["init", path, "--task", labels]) == 0
+                template = read(path, String)
+                response = TOML.parse(template)["response"]
+                @test response["sampling"]["kind"] == "k_slice"
+                tokens = split(labels, ',')
+                tasks = response["tasks"]
+                @test length(tasks) == length(tokens)
+                @test haskey(tasks, "spin_hall_conductivity") == ("SHCK" in tokens)
+                @test haskey(tasks, "ac_spin_hall_conductivity") == ("ACSHCK" in tokens)
+                @test occursin("# fermi_energies_ev = [<single finite energy in eV>]", template) ==
+                      ("SHCK" in tokens)
+                @test occursin("# photon_energies_ev = [<single photon energy in eV>]", template) ==
+                      ("ACSHCK" in tokens)
+                @test R.task_input_cli(["check", path]) == 2
+            end
+            for (task, kind) in
+                (("quantum_metric", "k_slice"), ("spin_hall_conductivity", "bz_mesh"))
+                path = joinpath(directory, "$task.toml")
+                @test R.task_input_cli(["init", path, "--task", task]) == 0
+                @test TOML.parsefile(path)["response"]["sampling"]["kind"] == kind
+            end
+            @test_throws ArgumentError R.task_input_cli([
+                "init",
+                joinpath(directory, "wrong_sampling.toml"),
+                "--task",
+                "SHCK",
+                "--sampling",
+                "bz_mesh",
+            ])
+            @test_throws ArgumentError R.task_input_cli([
+                "init",
+                joinpath(directory, "incompatible_labels.toml"),
+                "--task",
+                "SHC,ACSHCK",
+            ])
+        end
+
+        # Ambiguous multi-method task (SVK) fails closed when --method is omitted.
+        @test_throws ArgumentError init_template(
+            joinpath(directory, "svk_ambig.toml");
+            tasks = "SVK",
+            sampling = "k_slice",
+        )
+        svk_path = joinpath(directory, "svk_ok.toml")
+        init_template(svk_path; tasks = "SVK", method = "Geometric_Loop", sampling = "k_slice")
+        svk_text = read(svk_path, String)
+        @test occursin("method = \"geometric_loop\"", svk_text)
+        @test occursin("# [response.tasks.shift_vector.observable]", svk_text)
+        @test read_task_input(svk_path).metadata["status"] == "PENDING_REQUIRED_INPUT"
+
+        # Band structure defaults to k_path and keeps [response.sampling.nodes] commented.
+        band_path = joinpath(directory, "band.toml")
+        init_template(band_path; tasks = "band_structure")
+        band_text = read(band_path, String)
+        @test occursin("kind = \"k_path\"", band_text)
+        @test occursin("# [response.sampling.nodes]", band_text)
+        @test read_task_input(band_path).metadata["status"] == "PENDING_REQUIRED_INPUT"
+
+        # CLI negative option parsing checks.
+        @test_throws ArgumentError R.task_input_cli([
+            "init",
+            joinpath(directory, "empty_tok.toml"),
+            "--task",
+            "SC,,SHG",
+        ])
+        @test_throws ArgumentError R.task_input_cli([
+            "init",
+            joinpath(directory, "dup_method.toml"),
+            "--method",
+            "Conventional",
+            "--method",
+            "Projector",
+        ])
+        @test_throws ArgumentError R.task_input_cli([
+            "init",
+            joinpath(directory, "flag_val.toml"),
+            "--method",
+            "--sampling",
+        ])
+        @test_throws ArgumentError R.task_input_cli(["check", multi_path, "--task", "SC"])
+
+        # Symmetry modes: none vs placeholder reduced/full vs explicit file + compatibility rejections.
+        sym_none_path = joinpath(directory, "sym_none_openmx.toml")
+        init_template(sym_none_path; tasks = "SC", source = "openmx", symmetry = "none")
+        @test !occursin("response_symmetry", read(sym_none_path, String))
+        sym_none_band = joinpath(directory, "sym_none_band.toml")
+        init_template(sym_none_band; tasks = "BAND", symmetry = "none")
+        @test !occursin("response_symmetry", read(sym_none_band, String))
+        @test_throws ArgumentError init_template(
+            joinpath(directory, "sym_bad_openmx.toml");
+            tasks = "SC",
+            source = "openmx",
+            symmetry = "reduced",
+        )
+        @test_throws ArgumentError init_template(
+            joinpath(directory, "sym_bad_band.toml");
+            tasks = "BAND",
+            symmetry = "full",
+        )
+        sym_full_path = joinpath(directory, "sym_full.toml")
+        init_template(sym_full_path; tasks = "SC", symmetry = "full")
+        sym_full_text = read(sym_full_path, String)
+        @test occursin("Uncomment ALL THREE lines below together", sym_full_text)
+        @test occursin("# response_symmetry_file =", sym_full_text)
+        @test occursin("# response_symmetry_kmesh_mode = \"full\"", sym_full_text)
+        @test occursin("# response_symmetry_report_enabled = true", sym_full_text)
+        @test read_task_input(sym_full_path).metadata["status"] == "PENDING_REQUIRED_INPUT"
+
+        sym_artifact = joinpath(directory, "response_symmetry.json")
+        write(sym_artifact, "{\"schema\":\"placeholder\"}\n")
+        sym_bytes = read(sym_artifact)
+        sym_active_path = joinpath(directory, "sym_active_kslice.toml")
+        init_template(sym_active_path; tasks = "BCK", sampling = "k_slice", symmetry = sym_artifact)
+        sym_active_text = read(sym_active_path, String)
+        @test occursin("response_symmetry_file = \"response_symmetry.json\"", sym_active_text)
+        @test occursin("response_symmetry_kmesh_mode = \"full\"", sym_active_text)
+        # P1-03 unconditional anti-overwrite guard (direct path and symlink alias, even with overwrite=true).
+        @test_throws ArgumentError init_template(
+            sym_artifact;
+            overwrite = true,
+            tasks = "SC",
+            symmetry = sym_artifact,
+        )
+        sym_link = joinpath(directory, "sym_link.json")
+        symlink(sym_artifact, sym_link)
+        @test_throws ArgumentError init_template(
+            sym_link;
+            overwrite = true,
+            tasks = "SC",
+            symmetry = sym_artifact,
+        )
+        @test read(sym_artifact) == sym_bytes
+
+        # --from-model: Packed .h5 manifest-only probe.
+        bundle_src = ExampleSupport.synthetic_operator_bundle_file()
+        bundle_copy = joinpath(directory, "probe_bundle.h5")
+        cp(bundle_src, bundle_copy)
+        bundle_bytes = read(bundle_copy)
+        bundle_tpl = joinpath(directory, "from_bundle.toml")
+        init_template(bundle_tpl; tasks = "SC", method = "Projector", from_model = bundle_copy)
+        bundle_tpl_text = read(bundle_tpl, String)
+        @test occursin("real_space_operator_bundle_file = \"probe_bundle.h5\"", bundle_tpl_text)
+        @test occursin("method = \"projector\"", bundle_tpl_text)
+        @test occursin("manifest-only read", bundle_tpl_text)
+        @test read_task_input(bundle_tpl).metadata["status"] == "PENDING_REQUIRED_INPUT"
+        @test_throws ArgumentError init_template(
+            joinpath(directory, "bundle_conflict.toml");
+            tasks = "SC",
+            source = "openmx",
+            from_model = bundle_copy,
+        )
+        @test_throws ArgumentError init_template(
+            bundle_copy;
+            overwrite = true,
+            tasks = "SC",
+            from_model = bundle_copy,
+        )
+        @test read(bundle_copy) == bundle_bytes
+
+        # --from-model: Wannier text TB header probe + P2-R2-01 SSC/ISC _tb.dat check.
+        tb_src = joinpath(
+            @__DIR__,
+            "..",
+            "examples",
+            "fixtures",
+            "synthetic_runtime",
+            "synthetic_tb.dat",
+        )
+        tb_dir = joinpath(directory, "models")
+        mkpath(tb_dir)
+        tb_good = joinpath(tb_dir, "demo_tb.dat")
+        tb_badname = joinpath(tb_dir, "demo_custom.dat")
+        cp(tb_src, tb_good)
+        cp(tb_src, tb_badname)
+        tb_tpl = joinpath(directory, "from_tb.toml")
+        init_template(tb_tpl; tasks = "SC", from_model = tb_good)
+        @test occursin("model_file = \"models/demo_tb.dat\"", read(tb_tpl, String))
+        @test_throws ArgumentError init_template(
+            joinpath(directory, "tb_proj.toml");
+            tasks = "SC",
+            method = "Projector",
+            from_model = tb_good,
+        )
+        @test_throws ArgumentError init_template(
+            joinpath(directory, "tb_ssc_bad.toml");
+            tasks = "SSC",
+            from_model = tb_badname,
+        )
+        ssc_tpl = joinpath(directory, "tb_ssc_ok.toml")
+        init_template(ssc_tpl; tasks = "SSC", from_model = tb_good)
+        ssc_text = read(ssc_tpl, String)
+        @test occursin("# seedname = \"models/demo\"", ssc_text)
+        @test occursin("demo.spn", ssc_text)
+
+        # --from-model: nonorthogonal .scfout header probe + spinful scfout_v3 pending contract.
+        omx_v3_scalar = write_template_openmx_fixture(
+            joinpath(directory, "scalar_v3.scfout");
+            spin = 0,
+            binary_version = 3,
+        )
+        omx_v3_collinear = write_template_openmx_fixture(
+            joinpath(directory, "collinear_v3.scfout");
+            spin = 1,
+            binary_version = 3,
+        )
+        omx_v3_spinor = write_template_openmx_fixture(
+            joinpath(directory, "spinor_v3.scfout");
+            spin = 3,
+            binary_version = 3,
+            byte_order = :big,
+        )
+        omx_38_spinful = write_template_openmx_fixture(
+            joinpath(directory, "spinful_38.scfout");
+            spin = 1,
+            binary_version = 0,
+            append_coordinates = true,
+        )
+        @test_throws ArgumentError init_template(
+            joinpath(directory, "bad_38.toml");
+            tasks = "SC",
+            from_model = omx_38_spinful,
+        )
+        omx_col_tpl = joinpath(directory, "omx_collinear.toml")
+        init_template(omx_col_tpl; tasks = "SC", from_model = omx_v3_collinear)
+        omx_col_text = read(omx_col_tpl, String)
+        @test occursin("format_version = \"scfout_v3\"", omx_col_text)
+        @test occursin("byte_order = \"little\"", omx_col_text)
+        @test occursin("# magnetic_state = \"collinear\"", omx_col_text)
+        @test occursin("# spin_orbit_coupling = false", omx_col_text)
+        omx_col_draft = read_task_input(omx_col_tpl)
+        @test omx_col_draft.metadata["status"] == "PENDING_REQUIRED_INPUT"
+        @test "model.magnetic_state" in omx_col_draft.pending
+        @test "model.spin_orbit_coupling" in omx_col_draft.pending
+        @test R.task_input_cli(["check", omx_col_tpl]) == 2
+
+        omx_spinor_tpl = joinpath(directory, "omx_spinor.toml")
+        init_template(omx_spinor_tpl; tasks = "SC", from_model = omx_v3_spinor)
+        @test occursin("byte_order = \"big\"", read(omx_spinor_tpl, String))
+        omx_spinor_draft = read_task_input(omx_spinor_tpl)
+        @test "model.magnetic_state" in omx_spinor_draft.pending
+        @test "model.spin_orbit_coupling" in omx_spinor_draft.pending
+
+        # Upfront validation must still hard-fail on invalid localized scfout fields even when spin fields are missing.
+        bad_soc_doc = Dict{String, Any}(
+            "model" => Dict{String, Any}(
+                "source" => "openmx",
+                "model_file" => omx_v3_collinear,
+                "format_version" => "scfout_v3",
+                "byte_order" => "little",
+                "spin_orbit_coupling" => true,
+            ),
+            "response" => Dict{String, Any}(
+                "tasks" =>
+                    Dict{String, Any}("sc" => Dict{String, Any}("kind" => "shift_current")),
+            ),
+        )
+        @test_throws ArgumentError resolve_task_input(bad_soc_doc)
+        bad_mag_doc = deepcopy(bad_soc_doc)
+        delete!(bad_mag_doc["model"], "spin_orbit_coupling")
+        bad_mag_doc["model"]["magnetic_state"] = "noncollinear"
+        @test_throws ArgumentError resolve_task_input(bad_mag_doc)
+        bad_unknown_mag = deepcopy(bad_mag_doc)
+        bad_unknown_mag["model"]["magnetic_state"] = "ferromagnetic"
+        @test_throws ArgumentError resolve_task_input(bad_unknown_mag)
+
+        # Scalar scfout_v3 resolves cleanly when physical fields are filled.
+        omx_scalar_tpl = joinpath(directory, "omx_scalar.toml")
+        init_template(omx_scalar_tpl; tasks = "SC", from_model = omx_v3_scalar)
+        @test !occursin("magnetic_state", read(omx_scalar_tpl, String))
+        @test read_task_input(omx_scalar_tpl).metadata["status"] == "PENDING_REQUIRED_INPUT"
+
+        # Class III TOML matrix: source="julia" retains model.payload pending on CLI and no effective_config with model.
+        julia_tpl = joinpath(directory, "julia_source.toml")
+        init_template(julia_tpl; tasks = "SC", source = "julia")
+        julia_draft = read_task_input(julia_tpl)
+        @test "model.identity" in julia_draft.pending
+        @test "model.payload" in julia_draft.pending
+        julia_complete_doc = Dict{String, Any}(
+            "model" => Dict{String, Any}("source" => "julia", "identity" => "synthetic_native"),
+            "response" => Dict{String, Any}(
+                "fermi_energy_ev" => 0.0,
+                "temperature_k" => 0.0,
+                "photon_energies_ev" => [0.5],
+                "sampling" =>
+                    Dict("kind" => "bz_mesh", "k_mesh" => [2, 2], "spatial_dimension" => 2),
+                "execution" => Dict("fourier_backend" => "direct"),
+                "tasks" => Dict(
+                    "shift_current" =>
+                        Dict("kind" => "shift_current", "method" => "Conventional"),
+                ),
+            ),
+            "output" => Dict("output_root" => joinpath(directory, "julia_out")),
+        )
+        julia_cli_pending = resolve_task_input(julia_complete_doc)
+        @test julia_cli_pending.pending == ["model.payload"]
+        native_model = AnalyticKInput(;
+            hamiltonian = (k, p) -> begin
+                off = p.intra + p.inter * exp(-im * k[1])
+                [p.mass off; conj(off) -p.mass]
+            end,
+            num_orbitals = 2,
+            lattice = Matrix{Float64}(I, 3, 3),
+            orbital_positions = [0.0 0.3; 0.0 0.0; 0.0 0.0],
+            parameters = (mass = 0.3, intra = 1.0, inter = 0.7),
+            source_file = @__FILE__,
+        )
+        julia_resolved = resolve_task_input(julia_complete_doc; model = native_model)
+        @test isempty(julia_resolved.pending)
+        @test julia_resolved.config isa TaskConfig
+        @test julia_resolved.metadata["model_replay"] ==
+              "REQUIRES_JULIA_MODEL_ENTRY_NOT_FILE_REPLAYABLE"
+        julia_records = joinpath(directory, "julia_records")
+        write_task_input_resolution(julia_resolved, julia_records)
+        @test isfile(joinpath(julia_records, "config_resolution.toml"))
+        @test !isfile(joinpath(julia_records, "effective_config.toml"))
+
+        # P1-3 + P1-7: Explicit symmetry paths with leading/trailing whitespace are rejected
+        # upfront (protecting both self-overwrite and independent outputs from runtime strip divergence).
+        ws_sym = joinpath(directory, "sym_trailing.json ")
+        write(ws_sym, "{\"schema\":\"whitespace-protected\"}\n")
+        ws_sym_bytes = read(ws_sym)
+        @test_throws ArgumentError init_template(
+            ws_sym;
+            overwrite = true,
+            tasks = "SC",
+            symmetry = ws_sym,
+        )
+        @test_throws ArgumentError write_task_input_template(
+            ws_sym;
+            tasks = "SC",
+            symmetry = ws_sym,
+        )
+        @test read(ws_sym) == ws_sym_bytes
+        ws_independent_out = joinpath(directory, "independent_ws_sym.toml")
+        @test_throws ArgumentError init_template(
+            ws_independent_out;
+            tasks = "SC",
+            symmetry = ws_sym,
+        )
+        @test !ispath(ws_independent_out)
+        @test_throws ArgumentError init_template(
+            joinpath(directory, "ws_keyword.toml");
+            tasks = "SC",
+            symmetry = " none ",
+        )
+
+        # P1-03: Default overwrite refusal must not be bypassed via missing/../existing.toml.
+        existing_job = joinpath(directory, "existing_job.toml")
+        existing_job_bytes = Vector{UInt8}("# preserved existing job\n")
+        write(existing_job, existing_job_bytes)
+        @test_throws ArgumentError init_template(
+            joinpath(directory, "missing_parent_dir", "..", "existing_job.toml");
+            tasks = "SC",
+        )
+        @test read(existing_job) == existing_job_bytes
+
+        # P1-4: Symlinked output directory uses canonical parent for relative model paths AND
+        # symlink/.. input traversal resolves physical target for probing, serialization, and anti-overwrite.
+        sym_root = joinpath(directory, "canonical_rel_test")
+        work_models = joinpath(sym_root, "work", "models")
+        runs_models = joinpath(sym_root, "runs", "models")
+        runs_case = joinpath(sym_root, "runs", "case")
+        mkpath(work_models)
+        mkpath(runs_models)
+        mkpath(runs_case)
+        work_tb = joinpath(work_models, "a_tb.dat")
+        runs_tb = joinpath(runs_models, "a_tb.dat")
+        cp(tb_src, work_tb)
+        cp(tb_src, runs_tb)
+        runs_tb_bytes = read(runs_tb)
+        work_out_link = joinpath(sym_root, "work", "out")
+        symlink(runs_case, work_out_link)
+        link_tpl = joinpath(work_out_link, "job.toml")
+        init_template(link_tpl; tasks = "SC", from_model = work_tb)
+        link_resolved_draft = read_task_input(link_tpl)
+        @test realpath(link_resolved_draft.effective["model"]["model_file"]) == realpath(work_tb)
+        @test realpath(link_resolved_draft.effective["model"]["model_file"]) != realpath(runs_tb)
+
+        # Symlink followed by '..' physically denotes runs_tb (NOT work_tb).
+        symlink_dotdot_input = joinpath(work_out_link, "..", "models", "a_tb.dat")
+        dotdot_tpl = joinpath(sym_root, "dotdot_probe.toml")
+        init_template(dotdot_tpl; tasks = "SC", from_model = symlink_dotdot_input)
+        dotdot_draft = read_task_input(dotdot_tpl)
+        @test realpath(dotdot_draft.effective["model"]["model_file"]) == realpath(runs_tb)
+        @test realpath(dotdot_draft.effective["model"]["model_file"]) != realpath(work_tb)
+        @test_throws ArgumentError init_template(
+            runs_tb;
+            overwrite = true,
+            tasks = "SC",
+            from_model = symlink_dotdot_input,
+        )
+        @test read(runs_tb) == runs_tb_bytes
+
+        # P1-6: Spinful scfout_v3 pending validates full localized-model contract and preserves nonorthogonal numerics.
+        bad_floor_doc = deepcopy(bad_soc_doc)
+        delete!(bad_floor_doc["model"], "spin_orbit_coupling")
+        bad_floor_doc["model"]["metric_relative_floor"] = 1.0
+        @test_throws ArgumentError resolve_task_input(bad_floor_doc)
+        bad_conv_doc = deepcopy(bad_soc_doc)
+        delete!(bad_conv_doc["model"], "spin_orbit_coupling")
+        bad_conv_doc["model"]["wannier_center_convention"] = "II"
+        @test_throws ArgumentError resolve_task_input(bad_conv_doc)
+        nonorth_num_doc = deepcopy(bad_soc_doc)
+        delete!(nonorth_num_doc["model"], "spin_orbit_coupling")
+        nonorth_num_doc["response"]["tasks"]["sc"]["numerics"] =
+            Dict{String, Any}("denominator_regularization" => 0.0)
+        nonorth_pending = resolve_task_input(nonorth_num_doc)
+        @test "model.magnetic_state" in nonorth_pending.pending
+        @test "model.spin_orbit_coupling" in nonorth_pending.pending
+
+        # P1-7: KSlice SVK template emits mandatory two-group placeholder and roundtrips cleanly when filled.
+        svk_filled_tpl = joinpath(directory, "svk_filled.toml")
+        init_template(
+            svk_filled_tpl;
+            tasks = "SVK",
+            method = "Geometric_Loop",
+            sampling = "k_slice",
+            from_model = tb_good,
+        )
+        svk_filled_text = read(svk_filled_tpl, String)
+        @test occursin("# groups = [[<band_1>, ...], [<band_2>, ...]]", svk_filled_text)
+        completed_svk = """
+[model]
+source = "wannier"
+model_file = "models/demo_tb.dat"
+
+[response]
+
+[response.sampling]
+kind = "k_slice"
+spatial_dimension = 2
+k_mesh = [2, 2]
+origin = [0.0, 0.0, 0.0]
+vector_1 = [1.0, 0.0, 0.0]
+vector_2 = [0.0, 1.0, 0.0]
+
+[response.execution]
+fourier_backend = "direct"
+
+[response.tasks.shift_vector]
+kind = "shift_vector"
+method = "Geometric_Loop"
+
+[response.tasks.shift_vector.observable]
+kind = "kslice"
+component = [1, 2, 2]
+groups = [[1], [2]]
+
+[output]
+output_root = "results"
+"""
+        svk_ready_path = joinpath(directory, "svk_ready.toml")
+        write(svk_ready_path, completed_svk)
+        @test R.task_input_cli(["check", svk_ready_path]) == 0
+        svk_resolved = read_task_input(svk_ready_path)
+        @test svk_resolved.metadata["status"] == "CONFIG_VALIDATED"
+        @test isempty(svk_resolved.pending)
+        @test svk_resolved.config isa TaskConfig
+        svk_records = joinpath(directory, "svk_records")
+        write_task_input_resolution(svk_resolved, svk_records)
+        @test isfile(joinpath(svk_records, "effective_config.toml"))
+        svk_replay = read_task_input(joinpath(svk_records, "effective_config.toml"))
+        @test svk_replay.metadata["status"] == "CONFIG_VALIDATED"
+        @test isempty(svk_replay.pending)
+        @test svk_replay.effective["model"]["source"] == svk_resolved.effective["model"]["source"]
+        @test realpath(svk_replay.effective["model"]["model_file"]) ==
+              realpath(svk_resolved.effective["model"]["model_file"])
+        @test svk_replay.effective["response"]["sampling"] ==
+              svk_resolved.effective["response"]["sampling"]
+        @test svk_replay.effective["response"]["tasks"]["shift_vector"]["observable"]["groups"] ==
+              [[1], [2]]
+        @test svk_replay.effective["response"]["tasks"]["shift_vector"]["observable"]["component"] ==
+              [1, 2, 2]
+        @test svk_replay.effective["response"]["tasks"] ==
+              svk_resolved.effective["response"]["tasks"]
+
+        # P2-11: Order-independent placeholders for LT + AHC (never sharing conflicting temperature_k).
+        lt_ahc_path = joinpath(directory, "lt_ahc.toml")
+        ahc_lt_path = joinpath(directory, "ahc_lt.toml")
+        init_template(lt_ahc_path; tasks = "LT,AHC")
+        init_template(ahc_lt_path; tasks = "AHC,LT")
+        for p in (lt_ahc_path, ahc_lt_path)
+            txt = read(p, String)
+            @test occursin("Tasks use distinct physical axes or temperature constraints", txt)
+            @test occursin("# temperature_k = 0.0", txt)
+            @test occursin("fs_kind and eta_fs_ev", txt)
+        end
+
+        # P2-12: Single-photon-energy KSlice placeholder and dimension-aware k_region instructions.
+        kslice_opt_path = joinpath(directory, "sck_tpl.toml")
+        init_template(kslice_opt_path; tasks = "SCK", sampling = "k_slice")
+        @test occursin(
+            "# photon_energies_ev = [<single photon energy in eV>]",
+            read(kslice_opt_path, String),
+        )
+        kreg_path = joinpath(directory, "kreg_tpl.toml")
+        init_template(kreg_path; tasks = "SC", sampling = "k_region")
+        @test occursin("length must equal spatial_dimension", read(kreg_path, String))
+
+        # P2-13 + P2-01: list_tasks distinguishes minimal required_operators from method-conditional operators.
+        wannier_bz_rows = list_tasks(; source = "wannier", sampling = "bz_mesh")
+        sc_bz_row = only(filter(r -> r.quantity == "shift_current", wannier_bz_rows))
+        @test sc_bz_row.required_operators == ["hamiltonian", "position"]
+        @test "derivative_overlap_tensor" in sc_bz_row.conditional_operators
+        omx_oam_row = only(filter(r -> r.quantity == "orbital_magnetization", openmx_rows))
+        @test omx_oam_row.required_operators == ["hamiltonian", "position"]
+        @test isempty(omx_oam_row.conditional_operators)
+        tb_oam_tpl = joinpath(directory, "tb_oam.toml")
+        init_template(tb_oam_tpl; tasks = "OM", from_model = tb_good)
+        tb_oam_text = read(tb_oam_tpl, String)
+        @test occursin("# input_semantics = \"defined_finite_model\"", tb_oam_text)
+        @test !occursin("projected_energy_overlap", tb_oam_text)
+
+        # P2-02, P2-03, P2-04: Template comments accurately document full-mode reporting,
+        # 2D k_mesh with spatial_dimension=3, and zero-T eta_fs_ev for BCDC/BCQC.
+        sym_full_text = read(sym_full_path, String)
+        @test occursin("explanation/reporting only without numerical projection", sym_full_text)
+        @test !occursin("full-mesh symmetry projection", sym_full_text)
+        @test occursin("spatial_dimension = 3", read(multi_path, String))
+        bcdc_tpl = joinpath(directory, "bcdc_tpl.toml")
+        init_template(bcdc_tpl; tasks = "BCDC")
+        @test occursin("eta_fs_ev > 0", read(bcdc_tpl, String))
+
+        # P2-14: --symmetry none is byte-identical to omitting --symmetry.
+        bare_a = joinpath(directory, "bare_a.toml")
+        bare_none = joinpath(directory, "bare_none.toml")
+        init_template(bare_a)
+        init_template(bare_none; symmetry = "none")
+        @test read(bare_a) == read(bare_none)
+        @test occursin("IBZ k-mesh reduction", read(sym_full_path, String))
+
+        # P2-15: Missing positional filename before CLI flags must not create flag-named files.
+        @test_throws ArgumentError R.task_input_cli(["init", "--task"])
+        @test_throws ArgumentError R.task_input_cli(["init", "--from-model"])
+
+        # P2-16: Multibyte UTF-8 SSC/ISC _tb.dat filename works cleanly; bare _tb.dat rejected.
+        uni_tb = joinpath(tb_dir, "αβ_tb.dat")
+        cp(tb_src, uni_tb)
+        uni_tpl = joinpath(directory, "unicode_ssc.toml")
+        init_template(uni_tpl; tasks = "SSC", from_model = uni_tb)
+        @test occursin("# seedname = \"models/αβ\"", read(uni_tpl, String))
+        bare_tb = joinpath(tb_dir, "_tb.dat")
+        cp(tb_src, bare_tb)
+        @test_throws ArgumentError init_template(
+            joinpath(directory, "bare_tb_ssc.toml");
+            tasks = "SSC",
+            from_model = bare_tb,
+        )
+
+        # P2-17: Bounded TB header probe rejects oversized newline-free files without reading entire payload.
+        no_newline_tb = joinpath(directory, "corrupt_no_newline.dat")
+        write(no_newline_tb, repeat("x", 100_000))
+        @test_throws ArgumentError init_template(
+            joinpath(directory, "corrupt_tb_out.toml");
+            tasks = "SC",
+            from_model = no_newline_tb,
+        )
+
+        # P2-19: Newly generated template prose/comments contain zero forbidden third-party software names.
+        for tpl_file in
+            (multi_path, band_path, svk_path, bundle_tpl, tb_tpl, omx_col_tpl, omx_scalar_tpl)
+            txt = read(tpl_file, String)
+            for forbidden in ("Wannier90", "OpenMX", "JSON3", "HCubature")
+                @test !occursin(forbidden, txt)
+            end
+        end
+    end
+end
 
 end

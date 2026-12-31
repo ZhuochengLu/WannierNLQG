@@ -509,7 +509,6 @@ const FROZEN_WANNIERIZATION_API_20260819_Z_U_FOURIER_DIAGNOSTICS = Set([
     :WannierProjectorComparison,
     :build_wannier_tight_binding_model,
     :qualify_exported_wannierization_tb,
-    :classify_wannierization_u_periodicity,
     :construct_wannier_functions,
     :diagnose_wannier_gauge_chain,
     :prepare_band_representation,
@@ -521,53 +520,26 @@ const FROZEN_WANNIERIZATION_API_20260819_Z_U_FOURIER_DIAGNOSTICS = Set([
     :read_wannier_nnkp,
     :read_wannierization_checkpoint_hdf5,
     :write_wannierization_checkpoint_hdf5,
-    :write_wannierization_u_convergence_diagnostics_hdf5,
 ])
 
 const FROZEN_WANNIERIZATION_API_ADDITIONS_20260820_AUGMENTATION_AWARE_SEWING = Set([
     :AbstractWannierInitializationBackend,
     :AbstractBandSewingBackend,
     :AbstractAuthoritativeHamiltonian,
-    :AbstractDiscreteHamiltonianCorrection,
-    :AbstractPAWBlockPartitionPolicy,
     :AbstractWavefunctionGaugeBackend,
-    :AdaptiveEvidencePAWBlockPartition,
     :AMNExactFrozenInitialization,
-    :HamiltonianWeightedPAWBlockPartition,
     :AugmentationAwareSewing,
-    :ClosureDrivenBandBuffer,
-    :ControlledHamiltonianSymmetryThresholds,
     :CoefficientMappingSewing,
-    :DisentanglementState,
-    :FixedGapPAWBlockPartition,
-    :FarBandCovarianceCorrection,
-    :FrozenTargetComplementCompletion,
     :NativeEigenstateGauge,
     :NativeDFTHamiltonian,
-    :NoDiscreteHamiltonianCorrection,
-    :PAWBlockPartitionAuditConfig,
-    :PAWBlockPartitionAuditResult,
-    :PAWCancellationStabilityThresholds,
     :PAWGaugeThresholds,
-    :PAWHamiltonianResidualThresholds,
     :PAWSCDMInitialization,
     :PAWSCDMInputArtifact,
     :PAWSewingThresholds,
-    :StarCovariantPAWGauge,
-    :SymmetryCompletedQEPAWMatrices,
-    :SymmetryCovariantWavefunctionPreparationConfig,
-    :SymmetryCovariantWavefunctionPreparationResult,
-    :SymmetrizedDFTHamiltonian,
     :TargetSubspaceQualificationContract,
     :ProjectabilityDisentanglementInitialization,
     :WannierizationMultiStartConfig,
     :WannierizationNumericalThresholds,
-    :SMVFletcherReevesTwoStageAuditThresholds,
-    :smv_fletcher_reeves_two_stage_audit_contract_sha256,
-    :smv_fletcher_reeves_two_stage_audit,
-    :generate_symmetry_completed_qe_paw_matrix_elements,
-    :audit_paw_block_partitions,
-    :prepare_symmetry_covariant_wavefunctions,
     :prepare_paw_scdm_input_artifact,
     :read_paw_scdm_input_artifact,
     :generate_vasp_paw_spn,
@@ -657,6 +629,7 @@ const FROZEN_TASK_CONFIG_FIELDS_NATIVE_001 = (
     :derivative_backend,
     :derivative_backend_was_explicit,
     :berry_multipole,
+    :spin_hall,
     :tasks,
     :k_mesh,
     :fourier_backend,
@@ -727,6 +700,8 @@ const FROZEN_TASK_CONFIG_FIELDS_NATIVE_001 = (
             :resolve_task_input,
             :explain_task_input,
             :write_task_input_template,
+            :init_template,
+            :list_tasks,
             :write_task_input_resolution,
             :run_task_input,
             :compile_task_config,
@@ -778,6 +753,8 @@ const FROZEN_TASK_CONFIG_FIELDS_NATIVE_001 = (
             :IntrinsicHallParameters,
             :GeometryParameters,
             :BerryMultipoleParameters,
+            :SpinHallParameters,
+            :ACSpinHallParameters,
             :BandParameters,
             :Numerics,
             :Numerics,
@@ -893,6 +870,8 @@ end
         :resolve_task_input,
         :explain_task_input,
         :write_task_input_template,
+        :init_template,
+        :list_tasks,
         :write_task_input_resolution,
         :run_task_input,
         :TaskConfig,
@@ -932,6 +911,8 @@ end
         :IntrinsicHallParameters,
         :GeometryParameters,
         :BerryMultipoleParameters,
+        :SpinHallParameters,
+        :ACSpinHallParameters,
         :BandParameters,
         :Numerics,
         :Numerics,
@@ -943,36 +924,23 @@ end
         :KSliceSelection,
         :read_linear_transport_result,
         :read_orbital_magnetization_result,
+        :read_spin_hall_result,
     ])
 end
 
 @testset "Ordinary SMV-FR audit public API 2026-08-26" begin
     module_under_test = WannierNLQG.Wannierization
-    @test isdefined(module_under_test, :SMVFletcherReevesTwoStageAuditThresholds)
-    @test isdefined(module_under_test, :smv_fletcher_reeves_two_stage_audit)
-    @test isdefined(module_under_test, :smv_fletcher_reeves_two_stage_audit_contract_sha256)
+    @test !isdefined(module_under_test, :SMVFletcherReevesTwoStageAuditThresholds)
+    @test !isdefined(module_under_test, :DisentanglementState)
+    @test !isdefined(module_under_test, :smv_fletcher_reeves_two_stage_audit)
+    @test !isdefined(module_under_test, :smv_fletcher_reeves_two_stage_audit_contract_sha256)
+    @test !isdefined(module_under_test, :classify_wannierization_u_periodicity)
+    @test !isdefined(module_under_test, :write_wannierization_u_convergence_diagnostics_hdf5)
     @test !isdefined(module_under_test, :wannier_operator_target_contract_sha256)
 end
 
 @testset "Target-subspace Hamiltonian authority API 2026-08-28" begin
     module_under_test = WannierNLQG.Wannierization
-    @test isdefined(module_under_test, :SymmetrizedDFTHamiltonian)
-    for removed in (
-        Symbol("Symmetrized", "HamiltonianCandidate"),
-        Symbol("Symmetrized", "TargetSubspaceCandidate"),
-        Symbol("Symmetrized", "Hamiltonian"),
-    )
-        @test !isdefined(module_under_test, removed)
-    end
-
-    authority = module_under_test.SymmetrizedDFTHamiltonian()
-    @test module_under_test.authoritative_hamiltonian_key(authority) ==
-          "symmetrized_dft_hamiltonian"
-    @test authority.qualification_scope == :target_subspace
-    @test authority.auxiliary_parent_qualification == :audit_only
-    @test authority.residual_gate_phase == :post_symmetrization
-    @test authority.native_difference_qualification == :audit_only
-
     outer = BitMatrix([true true; true true; true false; false true])
     frozen = BitMatrix([true true; false true; false false; false false])
     scope = WannierNLQG.SymmetryFoundation.BandRepresentationQualificationScope(

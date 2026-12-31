@@ -1158,7 +1158,7 @@ function write_band_representation_hdf5(
     HDF5.enable_complex_support()
     table = build_band_product_table(representation.operations, representation.spinor)
     return _atomic_band_hdf5_write(output_filename; overwrite) do temporary
-        HDF5.h5open(temporary, "w") do handle
+        HDF5.h5open(temporary, "w"; libver_bounds = (v"1.8", :latest)) do handle
             attributes = HDF5.attributes(handle)
             attributes["schema"] = BAND_REPRESENTATION_SCHEMA
             attributes["schema_version"] = BAND_REPRESENTATION_SCHEMA_VERSION
@@ -1495,6 +1495,20 @@ function read_band_representation_hdf5(
         authority = _band_validate_authority_key(
             get(conventions, "authoritative_hamiltonian", "native_dft"),
         )
+        raw_sewing = read(handle["action/sewing_matrices"])
+        sewing_matrices =
+            if raw_sewing isa Array{ComplexF64, 4} && size(raw_sewing, 1) == size(raw_sewing, 2)
+                nb_sewing = size(raw_sewing, 1)
+                @inbounds for k_idx in axes(raw_sewing, 4), op_idx in axes(raw_sewing, 3)
+                    for col in 1:nb_sewing, row in 1:(col - 1)
+                        raw_sewing[row, col, op_idx, k_idx], raw_sewing[col, row, op_idx, k_idx] =
+                            raw_sewing[col, row, op_idx, k_idx], raw_sewing[row, col, op_idx, k_idx]
+                    end
+                end
+                raw_sewing
+            else
+                permutedims(raw_sewing, (2, 1, 3, 4))
+            end
         representation = BandRepresentation(
             version,
             Symbol(String(_required_band_attribute(handle, "source_code"))),
@@ -1507,7 +1521,7 @@ function read_band_representation_hdf5(
             operations,
             read(handle["action/kpoint_map"]),
             read(handle["action/reciprocal_shifts"]),
-            permutedims(read(handle["action/sewing_matrices"]), (2, 1, 3, 4)),
+            sewing_matrices,
             read(handle["bands/block_labels"]),
             read(handle["stars/irreducible_indices"]),
             read(handle["stars/full_to_irreducible"]),
@@ -1523,6 +1537,7 @@ function read_band_representation_hdf5(
                     String(key),
                 ) for key in keys(handle["complete_input_references"])
             ) : Dict{String, WannierNLQG.IO.ScientificInputDefinition}(),
+            copy_arrays = false,
         )
         _band_validate_public_representation_contract(representation)
         begin

@@ -122,6 +122,16 @@ struct TBSymmetryQualification
     target_leakage_threshold::Union{Nothing, Float64}
     scoped_production_eligible::Bool
     global_production_eligible::Bool
+    tb_symmetry_tier::String
+    tier2_calibrated_overall::String
+    tier2_calibrated_reason::String
+    tier2_frame_pregate_status::String
+    tier2_reference_window_definition::String
+    tier2_reference_band_count_range::String
+    upstream_dft_star_floor_ev::Union{Nothing, Float64}
+    upstream_paw_commutator_floor_ev::Union{Nothing, Float64}
+    tier2_kstar_threshold_ev::Union{Nothing, Float64}
+    tier2_h_cov_rel_threshold::Union{Nothing, Float64}
 
     function TBSymmetryQualification(
         overall,
@@ -152,6 +162,16 @@ struct TBSymmetryQualification
         target_leakage_threshold::Union{Nothing, Real} = nothing,
         scoped_production_eligible::Bool = false,
         global_production_eligible::Bool = false,
+        tb_symmetry_tier::Union{Nothing, AbstractString} = nothing,
+        tier2_calibrated_overall::Union{Nothing, AbstractString} = nothing,
+        tier2_calibrated_reason::Union{Nothing, AbstractString} = nothing,
+        tier2_frame_pregate_status::AbstractString = "NOT_APPLICABLE",
+        tier2_reference_window_definition::AbstractString = "NOT_APPLICABLE",
+        tier2_reference_band_count_range::AbstractString = "NOT_APPLICABLE",
+        upstream_dft_star_floor_ev::Union{Nothing, Real} = nothing,
+        upstream_paw_commutator_floor_ev::Union{Nothing, Real} = nothing,
+        tier2_kstar_threshold_ev::Union{Nothing, Real} = nothing,
+        tier2_h_cov_rel_threshold::Union{Nothing, Real} = nothing,
     )
         schema_value = String(schema_version)
         schema_value == TB_SYMMETRY_QUALIFICATION_SCHEMA_VERSION || throw(
@@ -263,6 +283,79 @@ struct TBSymmetryQualification
                 ),
             )
         end
+        tier_value = if tb_symmetry_tier === nothing
+            overall_value == "PASS" ? "tier1_strict" :
+            overall_value == "FAIL" ? "fail" : lowercase(overall_value)
+        else
+            String(tb_symmetry_tier)
+        end
+        tier_value in (
+            "tier1_strict",
+            "tier2_upstream_calibrated",
+            "tier2_posthoc_frame_unverified",
+            "fail",
+            "incomplete",
+            "not_run",
+        ) || throw(ArgumentError("unsupported TB symmetry tier $(tier_value)"))
+        tier2_overall_value =
+            tier2_calibrated_overall === nothing ? overall_value : String(tier2_calibrated_overall)
+        tier2_overall_value in
+        ("PASS", "PASS_FRAME_PREGATE_NOT_PROVIDED", "FAIL", "INCOMPLETE", "NOT_RUN") ||
+            throw(ArgumentError("unsupported Tier-2 TB symmetry status $(tier2_overall_value)"))
+        tier2_reason_value = if tier2_calibrated_reason === nothing
+            overall_value == "PASS" ? "TIER1_STRICT_PASS" : "TIER2_NOT_EVALUATED"
+        else
+            String(tier2_calibrated_reason)
+        end
+        tier2_frame_pregate_value = String(tier2_frame_pregate_status)
+        tier2_frame_pregate_value in
+        ("PASS", "FAIL", "INCOMPLETE", "NOT_PROVIDED_POSTHOC", "NOT_APPLICABLE") || throw(
+            ArgumentError("unsupported Tier-2 frame pre-gate status $(tier2_frame_pregate_value)"),
+        )
+        if overall_value == "PASS"
+            tier_value == "tier1_strict" && tier2_overall_value == "PASS" || throw(
+                ArgumentError(
+                    "Tier-1 PASS TB qualification must record tier1_strict and Tier-2 PASS",
+                ),
+            )
+        elseif overall_value in ("INCOMPLETE", "NOT_RUN")
+            tier2_overall_value == overall_value || throw(
+                ArgumentError("Tier-2 cannot override Tier-1 $(overall_value) TB qualification"),
+            )
+        end
+        if tier_value == "tier2_upstream_calibrated"
+            tier2_overall_value == "PASS" && tier2_frame_pregate_value == "PASS" || throw(
+                ArgumentError(
+                    "tier2_upstream_calibrated requires Tier-2 PASS and PASS frame pre-gate",
+                ),
+            )
+        elseif tier_value == "tier2_posthoc_frame_unverified"
+            tier2_overall_value == "PASS_FRAME_PREGATE_NOT_PROVIDED" &&
+            tier2_frame_pregate_value == "NOT_PROVIDED_POSTHOC" || throw(
+                ArgumentError(
+                    "tier2_posthoc_frame_unverified requires NOT_PROVIDED_POSTHOC frame pre-gate",
+                ),
+            )
+        end
+        _optional_nonneg_float(value, field_name) =
+            if value === nothing
+                nothing
+            else
+                numeric = Float64(value)
+                isfinite(numeric) && numeric >= 0.0 ||
+                    throw(ArgumentError("$(field_name) must be finite and nonnegative"))
+                numeric
+            end
+        dft_star_floor_value =
+            _optional_nonneg_float(upstream_dft_star_floor_ev, "upstream_dft_star_floor_ev")
+        paw_comm_floor_value = _optional_nonneg_float(
+            upstream_paw_commutator_floor_ev,
+            "upstream_paw_commutator_floor_ev",
+        )
+        tier2_kstar_value =
+            _optional_nonneg_float(tier2_kstar_threshold_ev, "tier2_kstar_threshold_ev")
+        tier2_h_cov_value =
+            _optional_nonneg_float(tier2_h_cov_rel_threshold, "tier2_h_cov_rel_threshold")
         return new(
             schema_value,
             overall_value,
@@ -292,6 +385,16 @@ struct TBSymmetryQualification
             target_leakage_threshold_value,
             scoped_production_eligible,
             false,
+            tier_value,
+            tier2_overall_value,
+            tier2_reason_value,
+            tier2_frame_pregate_value,
+            String(tier2_reference_window_definition),
+            String(tier2_reference_band_count_range),
+            dft_star_floor_value,
+            paw_comm_floor_value,
+            tier2_kstar_value,
+            tier2_h_cov_value,
         )
     end
 end

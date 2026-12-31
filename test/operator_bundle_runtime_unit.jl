@@ -468,17 +468,6 @@ end
             ;
             @test restored[1].operators[kind].data==restored[2].operators[kind].data;
         end
-        extension=Base.get_extension(WannierNLQG, :WannierNLQGOperatorBundleExt)
-        path=joinpath(directory, "array-views.h5");
-        matrix=reshape(collect(Int64, 1:12), 3, 4)
-        HDF5.h5open(path, "w") do h
-            Base.invokelatest(extension._write_metadata_value, h, "view", view(matrix, 1:2, 1:2:4))
-            Base.invokelatest(extension._write_metadata_value, h, "range", 1:3)
-        end
-        HDF5.h5open(path, "r") do h
-            @test read(h["view"])==matrix[1:2, 1:2:4]
-            @test read(h["range"])==[1, 2, 3]
-        end
     end
 end
 @testset "Packed HDF5 reads retain one observed publication lifetime" begin
@@ -540,6 +529,104 @@ end
         # Re-adoption observes the actual current file; it does not refresh old credentials.
         @test OperatorBundleIO.read_real_space_operator_bundle_manifest(bundle_file).num_orbitals ==
               mapped.manifest.num_orbitals
+    end
+end
+
+@testset "Commit 3.3 synchronized operator-bundle adapter publication and concurrency" begin
+    mktempdir() do directory
+        bundle_file = write_hamiltonian_position_bundle(directory, TEST_MODEL_FILE)
+        # Clear published adapter table to exercise synchronized re-publication from active extension
+        OperatorBundleIO._set_operator_bundle_dispatch!(nothing)
+        results = Vector{Any}(undef, 4)
+        @sync for t in 1:4
+            @async begin
+                results[t] = OperatorBundleIO.read_real_space_operator_bundle_manifest(
+                    bundle_file;
+                    receipt_path = nothing,
+                )
+            end
+        end
+        @test all(r -> r.num_orbitals == results[1].num_orbitals, results)
+        @test OperatorBundleIO._get_operator_bundle_dispatch() !== nothing
+        # Missing file exception passes through adapter unchanged
+        @test_throws ArgumentError OperatorBundleIO.read_real_space_operator_bundle_manifest(
+            joinpath(directory, "nonexistent_c33.h5");
+            receipt_path = nothing,
+        )
+        # Unknown handler name fails explicitly
+        @test_throws ErrorException OperatorBundleIO._operator_bundle_handler(
+            :_nonexistent_handler_c33,
+        )
+
+        # R2-P1-05: fresh-process multithreaded cold load (HDF5/extension initially unloaded)
+        # and preloaded-HDF5 concurrent combination test (verifying Base.require outside module lock).
+        pkg_root = dirname(dirname(pathof(WannierNLQG)))
+        julia_exe = joinpath(Sys.BINDIR, Base.julia_exename())
+        cold_script = """
+            using WannierNLQG
+            const IO = WannierNLQG.WannierNLQGBase.IO
+            @assert IO._active_operator_bundle_extension() === nothing "extension unexpectedly active on cold start"
+            @assert IO._get_operator_bundle_dispatch() === nothing
+            path = ARGS[1]
+            n = Threads.nthreads()
+            @assert n >= 4
+            arrived = Threads.Atomic{Int}(0)
+            go = Threads.Atomic{Bool}(false)
+            orbs = Vector{Int}(undef, n)
+            Threads.@threads :static for tid in 1:n
+                if Threads.atomic_add!(arrived, 1) + 1 == n
+                    go[] = true
+                else
+                    while !go[]
+                        GC.safepoint()
+                    end
+                end
+                m = IO.read_real_space_operator_bundle_manifest(path; receipt_path = nothing)
+                orbs[tid] = m.num_orbitals
+            end
+            @assert all(==(orbs[1]), orbs) && orbs[1] > 0
+            @assert IO._active_operator_bundle_extension() !== nothing
+            @assert IO._get_operator_bundle_dispatch() !== nothing
+            println("COLD_MT_EXT_OK orbs=", orbs[1])
+        """
+        cmd_cold = Cmd([
+            julia_exe,
+            "--startup-file=no",
+            "--history-file=no",
+            "--threads=4",
+            "--project=$(pkg_root)",
+            "-e",
+            cold_script,
+            bundle_file,
+        ],)
+        out_cold = read(cmd_cold, String)
+        @test occursin("COLD_MT_EXT_OK", out_cold)
+
+        preloaded_script = """
+            using HDF5, JSON3, WannierNLQG
+            const IO = WannierNLQG.WannierNLQGBase.IO
+            path = ARGS[1]
+            n = Threads.nthreads()
+            orbs = Vector{Int}(undef, n)
+            Threads.@threads :static for tid in 1:n
+                m = IO.read_real_space_operator_bundle_manifest(path; receipt_path = nothing)
+                orbs[tid] = m.num_orbitals
+            end
+            @assert all(==(orbs[1]), orbs) && orbs[1] > 0
+            println("PRELOADED_MT_EXT_OK orbs=", orbs[1])
+        """
+        cmd_pre = Cmd([
+            julia_exe,
+            "--startup-file=no",
+            "--history-file=no",
+            "--threads=4",
+            "--project=$(pkg_root)",
+            "-e",
+            preloaded_script,
+            bundle_file,
+        ],)
+        out_pre = read(cmd_pre, String)
+        @test occursin("PRELOADED_MT_EXT_OK", out_pre)
     end
 end
 

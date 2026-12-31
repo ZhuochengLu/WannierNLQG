@@ -1,6 +1,6 @@
 @testset "WIN mp_grid delimiter and rejection contracts" begin
     extension, _ = WANNIERIZATION._load_wannierization_extension!()
-    reader = extension.SolverCheckpoint._read_wannierization_win_mesh
+    reader = extension.RepresentationPreparation._read_wannierization_win_mesh
     mktempdir() do directory
         path = joinpath(directory, "mesh.win")
         geometry = """

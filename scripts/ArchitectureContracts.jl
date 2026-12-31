@@ -777,10 +777,12 @@ end
 function private_module_boundary_violations(
     sources::AbstractDict{<:AbstractString, <:AbstractString};
     owner_prefixes = Dict(
-        "SymmetryFoundation" =>
-            ("src/SymmetryFoundation/", "ext/WannierNLQGSymmetryFoundationExt/"),
-        "WannierProjection" => ("src/WannierProjection/",),
-        "MatrixElements" => ("src/MatrixElements/",),
+        "SymmetryFoundation" => (
+            "lib/WannierNLQGBase/src/SymmetryFoundation/",
+            "ext/WannierNLQGSymmetryFoundationExt/",
+        ),
+        "WannierProjection" => ("lib/WannierNLQGBase/src/WannierProjection/",),
+        "MatrixElements" => ("lib/WannierNLQGResponses/src/MatrixElements/",),
         "Symmetrization" => ("src/Symmetrization/", "ext/WannierNLQGSymmetrizationExt/"),
         "Wannierization" => ("src/Wannierization/", "ext/WannierNLQGWannierizationExt/"),
     ),
@@ -790,8 +792,15 @@ function private_module_boundary_violations(
         code = _code_only(sources[path])
         for module_name in sort!(collect(keys(owner_prefixes)))
             any(prefix -> startswith(path, prefix), owner_prefixes[module_name]) && continue
+            # Only the facade's exact host-registration hook crosses this private boundary.
+            inspected =
+                path == "src/WannierNLQG.jl" && module_name == "SymmetryFoundation" ?
+                replace(
+                    code,
+                    r"\bSymmetryFoundation\s*\.\s*_set_symmetry_foundation_ext_host!(?=\s*\()" => "",
+                ) : code
             qualified = Regex("\\b" * module_name * "\\s*\\.\\s*_[A-Za-z]")
-            occursin(qualified, code) &&
+            occursin(qualified, inspected) &&
                 push!(violations, "$(path): qualified $(module_name) private symbol")
             for name in _qualified_private_imports(code, module_name)
                 push!(violations, "$(path): imports $(module_name).$(name)")
@@ -805,9 +814,11 @@ end
 function private_shared_boundary_violations(
     sources::AbstractDict{<:AbstractString, <:AbstractString};
     owner_prefixes = Dict(
-        "SymmetryFoundation" =>
-            ("src/SymmetryFoundation/", "ext/WannierNLQGSymmetryFoundationExt/"),
-        "WannierProjection" => ("src/WannierProjection/",),
+        "SymmetryFoundation" => (
+            "lib/WannierNLQGBase/src/SymmetryFoundation/",
+            "ext/WannierNLQGSymmetryFoundationExt/",
+        ),
+        "WannierProjection" => ("lib/WannierNLQGBase/src/WannierProjection/",),
     ),
 )
     return private_module_boundary_violations(sources; owner_prefixes)
@@ -841,19 +852,31 @@ function semantic_duplicate_type_violations(
     sources::AbstractDict{<:AbstractString, <:AbstractString};
     owner_contract = Dict(
         "AbstractWavefunctionSource" => (
-            prefixes = ("src/SymmetryFoundation/", "ext/WannierNLQGSymmetryFoundationExt/"),
+            prefixes = (
+                "lib/WannierNLQGBase/src/SymmetryFoundation/",
+                "ext/WannierNLQGSymmetryFoundationExt/",
+            ),
             aliases = ("LegacyAbstractWavefunctionSource",),
         ),
         "VASPWavefunctionSource" => (
-            prefixes = ("src/SymmetryFoundation/", "ext/WannierNLQGSymmetryFoundationExt/"),
+            prefixes = (
+                "lib/WannierNLQGBase/src/SymmetryFoundation/",
+                "ext/WannierNLQGSymmetryFoundationExt/",
+            ),
             aliases = ("LegacyVASPWavefunctionSource",),
         ),
         "QuantumEspressoWavefunctionSource" => (
-            prefixes = ("src/SymmetryFoundation/", "ext/WannierNLQGSymmetryFoundationExt/"),
+            prefixes = (
+                "lib/WannierNLQGBase/src/SymmetryFoundation/",
+                "ext/WannierNLQGSymmetryFoundationExt/",
+            ),
             aliases = ("LegacyQuantumEspressoWavefunctionSource",),
         ),
         "BandRepresentation" => (
-            prefixes = ("src/SymmetryFoundation/", "ext/WannierNLQGSymmetryFoundationExt/"),
+            prefixes = (
+                "lib/WannierNLQGBase/src/SymmetryFoundation/",
+                "ext/WannierNLQGSymmetryFoundationExt/",
+            ),
             aliases = ("LegacyBandRepresentation",),
         ),
     ),
@@ -974,9 +997,11 @@ function shared_boundary_reference_violations(
     public_symbols::AbstractDict,
     integration_allowlists::AbstractDict;
     owner_prefixes = Dict(
-        "SymmetryFoundation" =>
-            ("src/SymmetryFoundation/", "ext/WannierNLQGSymmetryFoundationExt/"),
-        "WannierProjection" => ("src/WannierProjection/",),
+        "SymmetryFoundation" => (
+            "lib/WannierNLQGBase/src/SymmetryFoundation/",
+            "ext/WannierNLQGSymmetryFoundationExt/",
+        ),
+        "WannierProjection" => ("lib/WannierNLQGBase/src/WannierProjection/",),
     ),
     compiler_type_symbols = Dict{String, Set{Symbol}}(),
     compiler_type_symbols_by_source = Dict(),
@@ -1009,6 +1034,9 @@ function shared_boundary_reference_violations(
             visit_reference(syntax)
             public = Set(Symbol.(public_symbols[module_name]))
             allowed = Set(Symbol.(integration_allowlists[module_name]))
+            if path == "src/WannierNLQG.jl" && module_name == "SymmetryFoundation"
+                push!(allowed, :_set_symmetry_foundation_ext_host!)
+            end
             for name in sort!(collect(referenced); by = string)
                 name in public ||
                     name in allowed ||

@@ -21,7 +21,7 @@
     },
     {
       "name": "symmetrized",
-      "original_relative": "test/fixtures/first_use_science/artifact_24.h5",
+      "archived_original_provenance": "retired in Stage 8B B6; retained in commit 1a66e8f744c70e41fe6290e76d1f636df5afe985 (sha256:a53dbc7a8e883a3eabc2eb6cc43e94031232181c99090b8ac13d3f6b1e757373)",
       "original_file_sha256": "a53dbc7a8e883a3eabc2eb6cc43e94031232181c99090b8ac13d3f6b1e757373",
       "current_file_sha256": "e47c4bd79f366d0f590559a71757a3473482b17fc67627ad008da8156064cea7",
       "original_paired_source_sha256": "1e99d2afc74290305913c1760b040d7d3cd9d68905db9ca2c5c0cd0fa30165ae",

@@ -874,11 +874,15 @@ function _qe_generate_amn(
     projector_bases::AbstractVector{Matrix{ComplexF64}},
     upf_data::Dict{String, QEUPFData},
     plan::QEProjectorPlan,
-    spinorbit::Bool,
+    spinorbit::Bool;
+    pdwf_amn_out::Union{Nothing, Base.RefValue{Union{Nothing, WannierAMN}}} = nothing,
 )
     bands = size(first(native.kpoints).coefficients, 1)
     num_wannier = length(nnkp.projections)
     data = zeros(ComplexF64, bands, num_wannier, length(native.kpoints))
+    pdwf_data =
+        pdwf_amn_out === nothing ? nothing :
+        zeros(ComplexF64, bands, num_wannier, length(native.kpoints))
     radial_cache = Dict{Tuple{Int, UInt64, Int, UInt64}, Float64}()
     pseudo_maximum = 0.0
     augmentation_maximum = 0.0
@@ -907,8 +911,35 @@ function _qe_generate_amn(
             metric_cache,
         )
         data[:, :, kpoint] .= pseudo .+ augmentation
+        if pdwf_data !== nothing
+            # Exact per-trial PAW-metric unit normalization (no cross-orbital Lowdin mixing)
+            # so each individual overlap satisfies |<psi_{n,k}|S|g_hat_{j,k}>|^2 <= 1 across
+            # all unit-cell volumes while preserving unnormalized `result.amn` bit-for-bit.
+            trial_aug = _qe_augmentation_block(
+                trial_overlaps,
+                trial_overlaps,
+                upf_data,
+                plan,
+                zero_b,
+                zero_b,
+                spinorbit,
+                metric_cache,
+            )
+            for w in 1:num_wannier
+                norm_sq = sum(abs2, @view(trials[:, w, :])) + real(trial_aug[w, w])
+                isfinite(norm_sq) && norm_sq > 1.0e-24 || throw(
+                    ArgumentError(
+                        "QE_PAW_PDWF_TRIAL_NORM_INVALID: trial orbital $(w) at k-point $(kpoint) has non-positive PAW metric norm $(norm_sq)",
+                    ),
+                )
+                pdwf_data[:, w, kpoint] .= @view(data[:, w, kpoint]) ./ sqrt(norm_sq)
+            end
+        end
         pseudo_maximum = max(pseudo_maximum, maximum(abs, pseudo))
         augmentation_maximum = max(augmentation_maximum, maximum(abs, augmentation))
+    end
+    if pdwf_amn_out !== nothing
+        pdwf_amn_out[] = WannierAMN(bands, length(native.kpoints), num_wannier, pdwf_data)
     end
     return WannierAMN(bands, length(native.kpoints), num_wannier, data),
     Dict(
@@ -921,18 +952,6 @@ end
 # Convert the established array comparator to the public QE metric type.
 function _qe_array_parity(generated::AbstractArray, oracle::AbstractArray)
     raw = _paw_array_parity(generated, oracle)
-    return QEPAWArrayParityMetrics(
-        raw.max_absolute,
-        raw.root_mean_square,
-        raw.relative_l2,
-        raw.worst_index,
-        raw.finite,
-    )
-end
-
-# Compare a generated MMN against the formatted oracle without retaining a second array.
-function _qe_mmn_streaming_parity(mmn::WannierMMN, oracle_file::AbstractString)
-    raw = _paw_mmn_streaming_parity(mmn, oracle_file)
     return QEPAWArrayParityMetrics(
         raw.max_absolute,
         raw.root_mean_square,
@@ -1025,7 +1044,7 @@ function _write_qe_paw_provenance(
 )
     HDF5.enable_complex_support()
     return atomic_hdf5_write(filename) do temporary
-        HDF5.h5open(temporary, "w") do handle
+        HDF5.h5open(temporary, "w"; libver_bounds = (v"1.8", :latest)) do handle
             attributes = HDF5.attributes(handle)
             attributes["schema"] = QE_PAW_MATRIX_ELEMENT_SCHEMA
             attributes["schema_version"] = QE_PAW_MATRIX_ELEMENT_SCHEMA_VERSION
@@ -1237,6 +1256,8 @@ function generate_qe_paw_matrix_elements(
     require_oracle::Bool = true,
     thresholds::QEPAWParityThresholds = QEPAWParityThresholds(),
     target_contract = nothing,
+    pdwf_amn_path::Union{Nothing, AbstractString} = nothing,
+    pdwf_scope_builder::Union{Nothing, Function} = nothing,
 )
     source.band_range === nothing ||
         throw(ArgumentError("QE_NNKP_BAND_AUTHORITY_REQUIRED: source.band_range must be nothing"))
@@ -1291,6 +1312,7 @@ function generate_qe_paw_matrix_elements(
             metadata.spinorbit,
             qualification_scope.outer_mask,
         )
+    pdwf_amn_ref = pdwf_amn_path === nothing ? nothing : Ref{Union{Nothing, WannierAMN}}(nothing)
     amn, amn_components = _qe_generate_amn(
         native,
         nnkp,
@@ -1298,8 +1320,22 @@ function generate_qe_paw_matrix_elements(
         projector_bases,
         upf_data,
         plan,
-        metadata.spinorbit,
+        metadata.spinorbit;
+        pdwf_amn_out = pdwf_amn_ref,
     )
+    if pdwf_amn_path !== nothing
+        written_pdwf_amn = write_wannier_amn(
+            String(pdwf_amn_path),
+            something(pdwf_amn_ref[]);
+            comment = "Generated deterministically by WannierNLQG native PAW/USPP backend (per-trial PAW-metric normalized for PDWF)",
+        )
+        restored_pdwf_amn = read_wannier_amn(written_pdwf_amn)
+        expected_pdwf_data = something(pdwf_amn_ref[]).data
+        isequal(restored_pdwf_amn.data, expected_pdwf_data) &&
+        reinterpret(UInt8, vec(restored_pdwf_amn.data)) ==
+        reinterpret(UInt8, vec(expected_pdwf_data)) ||
+            throw(ArgumentError("QE_NATIVE_WRITE_READBACK_FAILED: PDWF AMN differs after readback"))
+    end
     mmn, mmn_components =
         _qe_generate_mmn(native, nnkp, beta_overlaps, upf_data, plan, metadata.spinorbit)
 
@@ -1310,6 +1346,18 @@ function generate_qe_paw_matrix_elements(
         energies[:, kpoint] .= native_point_metadata(native, kpoint).energies_ev
     end
     all(isfinite, energies) || throw(ArgumentError("QE_NATIVE_EIG_NONFINITE"))
+    if qualification_scope === nothing && pdwf_scope_builder !== nothing
+        pdwf_amn_for_scope = pdwf_amn_ref === nothing ? amn.data : something(pdwf_amn_ref[]).data
+        qualification_scope = pdwf_scope_builder(pdwf_amn_for_scope, energies)
+        generalized_norm, generalized_norm_worst = _qe_generalized_norm_residual(
+            native,
+            beta_overlaps,
+            upf_data,
+            plan,
+            metadata.spinorbit,
+            qualification_scope.outer_mask,
+        )
+    end
     eig_path = write_wannier_eig(
         joinpath(artifact_dir, "native_qe_paw.eig"),
         WannierEIG(mmn.num_bands, mmn.num_kpts, energies);
@@ -1489,3 +1537,267 @@ function generate_qe_paw_matrix_elements(
     )
     return result
 end
+
+# Shared native-PAW preparation & scoped-parity utilities (retained after star_gauge retirement).
+
+"""Enumerate preparation dependencies without decoding native coefficients."""
+function _preparation_source_files(source::QuantumEspressoWavefunctionSource)
+    metadata = read_qe_xml(source)
+    files = Dict("data-file-schema.xml" => metadata.xml_file)
+    for (label, path) in metadata.upf_files
+        files["UPF:$(label):$(basename(path))"] = path
+    end
+    for index in eachindex(metadata.kpoint_nodes)
+        path = qe_wavefunction_file(source, index)
+        files[basename(path)] = path
+    end
+    return files
+end
+
+"""Bind VASP preparation to structure, coefficients, spin settings, and POTCAR."""
+function _preparation_source_files(source::VASPWavefunctionSource)
+    files = Dict("POSCAR" => source.poscar_file, "WAVECAR" => source.wavecar_file)
+    source.incar_file === nothing || (files["INCAR"] = something(source.incar_file))
+    source.potcar_file === nothing || (files["POTCAR"] = something(source.potcar_file))
+    source.outcar_file === nothing || (files["OUTCAR"] = something(source.outcar_file))
+    return files
+end
+
+"""Enumerate implementation files once for the preparation digest registry."""
+function _preparation_implementation_paths()
+    root = normpath(joinpath(@__DIR__, "..", ".."))
+    paths = String[]
+    for child in ("src", "ext")
+        for (directory, _, names) in walkdir(joinpath(root, child)), name in names
+            endswith(name, ".jl") && push!(paths, joinpath(directory, name))
+        end
+    end
+    return root, sort!(paths)
+end
+
+# Enumerate actual labelled QE sources for bounded complete-value comparison.
+function _star_current_source_files(source::QuantumEspressoWavefunctionSource)
+    metadata = read_qe_xml(source)
+    files = Dict("data-file-schema.xml" => metadata.xml_file)
+    for label in sort!(collect(keys(metadata.upf_files)))
+        filename = metadata.upf_files[label]
+        files["UPF:$(label):$(basename(filename))"] = filename
+    end
+    for kpoint in eachindex(metadata.kpoint_nodes)
+        filename = qe_wavefunction_file(source, kpoint)
+        files[basename(filename)] = filename
+    end
+    return files
+end
+
+# Include all declared VASP sources, including strict PAW and magnetic inputs.
+function _star_current_source_files(source::VASPWavefunctionSource)
+    files = Dict("POSCAR" => source.poscar_file, "WAVECAR" => source.wavecar_file)
+    source.potcar_file === nothing || (files["POTCAR"] = something(source.potcar_file))
+    source.incar_file === nothing || (files["INCAR"] = something(source.incar_file))
+    source.outcar_file === nothing || (files["OUTCAR"] = something(source.outcar_file))
+    return files
+end
+
+# Clone a QE source while changing only its contiguous native band selection.
+function _star_source_with_band_range(
+    source::QuantumEspressoWavefunctionSource,
+    band_range::Union{Nothing, UnitRange{Int}},
+)
+    return QuantumEspressoWavefunctionSource(
+        source.save_directory;
+        band_range,
+        spin_channel = source.spin_channel,
+        representation_cutoff_ev = source.representation_cutoff_ev,
+        include_time_reversal = source.include_time_reversal,
+        magnetic_moments_cartesian = source.magnetic_moments_cartesian,
+    )
+end
+
+# Clone a VASP source while changing only its contiguous native band selection.
+function _star_source_with_band_range(
+    source::VASPWavefunctionSource,
+    band_range::Union{Nothing, UnitRange{Int}},
+)
+    return VASPWavefunctionSource(
+        source.poscar_file,
+        source.wavecar_file;
+        potcar_file = source.potcar_file,
+        incar_file = source.incar_file,
+        outcar_file = source.outcar_file,
+        spin_basis_saxis = source.spin_basis_saxis,
+        band_range,
+        spin_channel = source.spin_channel,
+        spinor = source.spinor,
+        representation_cutoff_ev = source.representation_cutoff_ev,
+        include_time_reversal = source.include_time_reversal,
+        magnetic_moments_cartesian = source.magnetic_moments_cartesian,
+    )
+end
+
+# Apply one rectangular band-column rotation to row-stored coefficient/projector data.
+function _star_rotate_rows(values::Array{ComplexF64, 3}, rotation::AbstractMatrix)
+    output = zeros(ComplexF64, size(rotation, 2), size(values, 2), size(values, 3))
+    for spin in axes(values, 3)
+        output[:, :, spin] .= transpose(rotation) * @view(values[:, :, spin])
+    end
+    return output
+end
+
+"""Return the private QE contract-1.11 derived-storage selection."""
+_qe_disk_bounded() = get(task_local_storage(), :qe_disk_bounded_gauge, false)
+
+"""One immutable source element at a time, with a guard even on cache hits."""
+struct _QEGuardedProvider{T, V, F} <: AbstractVector{T}
+    values::V
+    guard::F
+end
+
+"""Expose the underlying provider shape."""
+Base.size(values::_QEGuardedProvider) = size(values.values)
+
+"""Use linear indexing for guarded source elements."""
+Base.IndexStyle(::Type{<:_QEGuardedProvider}) = IndexLinear()
+
+"""Validate the source before every cached or uncached access."""
+function Base.getindex(values::_QEGuardedProvider, index::Int)
+    values.guard(index)
+    return values.values[index]
+end
+
+"""Detect file replacement during lazy use; existing digest checks remain authoritative."""
+function _qe_stat_guard(path)
+    filename = abspath(path)
+    fingerprint = stat(filename)
+    return _ -> begin
+        current = stat(filename)
+        (current.inode, current.device, current.size, current.mtime) ==
+        (fingerprint.inode, fingerprint.device, fingerprint.size, fingerprint.mtime) ||
+            throw(ArgumentError("DISK_BOUNDED_SOURCE_CHANGED: $(filename)"))
+        nothing
+    end
+end
+
+"""Propagate source validity through derived caches, including repeated indices."""
+_qe_provider_guard(values) = values isa _QEGuardedProvider ? values.guard : (_ -> nothing)
+
+"""Attach one immutable-input guard to a bounded provider."""
+function _qe_guarded(values::AbstractVector{T}, guard) where {T}
+    return _QEGuardedProvider{T, typeof(values), typeof(guard)}(values, guard)
+end
+
+"""Compare generated and oracle AMN values inside the ragged outer-window scope."""
+function _star_scoped_qe_amn_parity(
+    generated::WannierAMN,
+    oracle::WannierAMN,
+    outer_mask::AbstractMatrix{Bool},
+)
+    size(generated.data) == size(oracle.data) ||
+        throw(ArgumentError("PAW_PROPAGATION_IMPLEMENTATION_HOLD: scoped AMN dimensions differ"))
+    size(outer_mask) == (generated.num_bands, generated.num_kpts) ||
+        throw(ArgumentError("TARGET_MASK_DIMENSION_HOLD: scoped AMN mask dimensions differ"))
+    generated_values = ComplexF64[]
+    oracle_values = ComplexF64[]
+    for kpoint in 1:generated.num_kpts
+        indices = findall(@view(outer_mask[:, kpoint]))
+        length(indices) >= generated.num_wannier ||
+            throw(ArgumentError("TARGET_MASK_RANK_HOLD: scoped AMN rank is below num_wannier"))
+        append!(generated_values, vec(@view(generated.data[indices, :, kpoint])))
+        append!(oracle_values, vec(@view(oracle.data[indices, :, kpoint])))
+    end
+    return _qe_array_parity(generated_values, oracle_values)
+end
+
+"""Compare generated and oracle MMN values inside the ragged outer-window scope."""
+function _star_scoped_qe_mmn_parity(
+    generated::WannierMMN,
+    oracle::WannierMMN,
+    outer_mask::AbstractMatrix{Bool},
+)
+    size(generated.data) == size(oracle.data) ||
+        throw(ArgumentError("PAW_PROPAGATION_IMPLEMENTATION_HOLD: scoped MMN dimensions differ"))
+    size(outer_mask) == (generated.num_bands, generated.num_kpts) ||
+        throw(ArgumentError("TARGET_MASK_DIMENSION_HOLD: scoped MMN mask dimensions differ"))
+    generated_values = ComplexF64[]
+    oracle_values = ComplexF64[]
+    for kpoint in 1:generated.num_kpts, neighbor in 1:generated.num_neighbors
+        target_kpoint = generated.neighbors[neighbor, kpoint]
+        source_indices = findall(@view(outer_mask[:, kpoint]))
+        target_indices = findall(@view(outer_mask[:, target_kpoint]))
+        (isempty(source_indices) || isempty(target_indices)) &&
+            throw(ArgumentError("TARGET_MASK_RANK_HOLD: scoped MMN target is empty"))
+        append!(
+            generated_values,
+            vec(@view(generated.data[source_indices, target_indices, neighbor, kpoint])),
+        )
+        append!(
+            oracle_values,
+            vec(@view(oracle.data[source_indices, target_indices, neighbor, kpoint])),
+        )
+    end
+    return _qe_array_parity(generated_values, oracle_values)
+end
+
+"""Measure outer-window AMN subspace angles, projector error, rank, and conditioning."""
+function _star_scoped_amn_subspace_metrics(
+    generated::WannierAMN,
+    oracle::WannierAMN,
+    outer_mask::AbstractMatrix{Bool},
+)
+    size(generated.data) == size(oracle.data) ||
+        throw(ArgumentError("PAW_PROPAGATION_IMPLEMENTATION_HOLD: scoped AMN dimensions differ"))
+    size(outer_mask) == (generated.num_bands, generated.num_kpts) ||
+        throw(ArgumentError("TARGET_MASK_DIMENSION_HOLD: scoped AMN mask dimensions differ"))
+    maximum_angle = 0.0
+    maximum_projector = 0.0
+    worst_condition = 0.0
+    minimum_rank = generated.num_wannier
+    for kpoint in 1:generated.num_kpts
+        indices = findall(@view(outer_mask[:, kpoint]))
+        length(indices) >= generated.num_wannier ||
+            throw(ArgumentError("TARGET_MASK_RANK_HOLD: scoped AMN rank is below num_wannier"))
+        generated_matrix = Matrix(@view(generated.data[indices, :, kpoint]))
+        oracle_matrix = Matrix(@view(oracle.data[indices, :, kpoint]))
+        generated_singular = svdvals(generated_matrix)
+        oracle_singular = svdvals(oracle_matrix)
+        generated_rank = count(>(maximum(generated_singular) * 1.0e-12), generated_singular)
+        oracle_rank = count(>(maximum(oracle_singular) * 1.0e-12), oracle_singular)
+        minimum_rank = min(minimum_rank, generated_rank, oracle_rank)
+        worst_condition = max(
+            worst_condition,
+            maximum(generated_singular) / max(minimum(generated_singular), eps(Float64)),
+        )
+        generated_q = Matrix(qr(generated_matrix).Q[:, 1:generated.num_wannier])
+        oracle_q = Matrix(qr(oracle_matrix).Q[:, 1:oracle.num_wannier])
+        singular = svdvals(generated_q' * oracle_q)
+        maximum_angle = max(maximum_angle, acos(clamp(minimum(singular), -1.0, 1.0)))
+        maximum_projector =
+            max(maximum_projector, maximum(abs, generated_q * generated_q' - oracle_q * oracle_q'))
+    end
+    return maximum_angle, maximum_projector, minimum_rank, worst_condition
+end
+
+"""Encode canonical metadata dictionary as a value-bound hex definition."""
+function _star_block_partition_policy_definition(metadata::AbstractDict)
+    buffer = IOBuffer()
+    IO.write_native_definition_value(
+        buffer,
+        Dict(String(key) => String(value) for (key, value) in metadata),
+    )
+    return bytes2hex(take!(buffer))
+end
+
+"""Return canonical metadata for one authoritative-Hamiltonian selection."""
+function _star_authoritative_hamiltonian_metadata(authority::AbstractAuthoritativeHamiltonian)
+    key = authoritative_hamiltonian_key(authority)
+    return Dict(
+        "authoritative_hamiltonian" => key,
+        "native_fidelity_scope" => "independent_audit",
+        "global_production_eligible" => "false",
+        "symmetrized_hamiltonian_is_pure_gauge" => "false",
+    )
+end
+
+"""Encode the complete authoritative-Hamiltonian selection for value comparison."""
+_star_authoritative_hamiltonian_definition(authority::AbstractAuthoritativeHamiltonian) =
+    _star_block_partition_policy_definition(_star_authoritative_hamiltonian_metadata(authority))

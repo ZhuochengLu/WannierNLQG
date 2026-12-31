@@ -20,6 +20,8 @@ const WannierizationModule = WannierNLQG.Wannierization
         :resolve_task_input,
         :explain_task_input,
         :write_task_input_template,
+        :init_template,
+        :list_tasks,
         :write_task_input_resolution,
         :run_task_input,
         :TaskSpec,
@@ -57,6 +59,8 @@ const WannierizationModule = WannierNLQG.Wannierization
         :FiniteQOpticalParameters,
         :IntrinsicHallParameters,
         :BerryMultipoleParameters,
+        :SpinHallParameters,
+        :ACSpinHallParameters,
         :GeometryParameters,
         :BandParameters,
         :Numerics,
@@ -69,6 +73,7 @@ const WannierizationModule = WannierNLQG.Wannierization
         :KSliceSelection,
         :read_linear_transport_result,
         :read_orbital_magnetization_result,
+        :read_spin_hall_result,
     ])
     @test isdefined(WannierNLQG, :Core)
     @test isdefined(WannierNLQG, :SymmetryFoundation)
@@ -405,11 +410,12 @@ end
     MatrixElementModule.compute_spectrum!(valence, workspace, model, valence_kpoint)
     valence_factors = copy(valence.fourier_factors)
     MatrixElementModule.compute_spectrum!(conduction, workspace, model, conduction_kpoint)
-    @test workspace.scratch.fourier_factors === conduction.fourier_factors
+    @test valence.fourier_factors !== conduction.fourier_factors
+    @test workspace.scratch.fourier_factors === workspace.data.fourier_factors
     @test valence.fourier_factors == valence_factors
 
     MatrixElementModule.compute_kpoint!(valence, workspace, model, valence_kpoint)
-    @test workspace.scratch.fourier_factors === valence.fourier_factors
+    @test workspace.scratch.fourier_factors === workspace.data.fourier_factors
     @test valence.fourier_factors == valence_factors
     @test all(isfinite, valence.velocity_vertices)
     @test workspace.counts.diagonalizations == 2

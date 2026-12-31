@@ -121,10 +121,8 @@ prepared.status in (:PASS, :PASS_WITH_WARNINGS) || error("representation prepara
 
 acceleration = W.WannierizationAccelerationConfig(
     schedule = :two_stage,
-    u_acceptance = :armijo,
     z_stability_window = 1,
     disentanglement_objective_tolerance = 1.0e-8,
-    z_projector_tolerance = 1.0e-8,
 )
 result = W.construct_wannier_functions(
     W.WannierizationConfig(
@@ -230,10 +228,8 @@ maximum_result = W.construct_wannier_functions(
             initialization = :random,
             acceleration = W.WannierizationAccelerationConfig(
                 schedule = :two_stage,
-                u_acceptance = :armijo,
                 z_stability_window = 3,
                 disentanglement_objective_tolerance = 0.0,
-                z_projector_tolerance = 1.0e-16,
             ),
             stage_controls = W.WannierizationStageControls(
                 dis_num_iter = 1,

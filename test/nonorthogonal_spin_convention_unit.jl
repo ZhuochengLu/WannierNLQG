@@ -390,4 +390,214 @@ end
     @test_throws ErrorException runtime.validate_k_mesh_for_calculation((5,), :kslice, 3)
     @test_throws ErrorException runtime.validate_fourier_factor("NKdiv", (1, 2), (5,))
 end
+
+@testset "Zero-allocation localized construction helpers and numeric boundaries" begin
+    # Helper functions keep inputs typed so @allocated measures only kernel work.
+    function measure_helper_allocs(model)
+        lat = model.lattice
+        rv = model.r_vectors
+        rh = model.raw_hamiltonian_r
+        rs = model.raw_overlap_r
+        rr = model.raw_position_r::Array{ComplexF64, 4}
+        centers = model.orbital_centers_cartesian::Matrix{Float64}
+        lookup = C._build_localized_r_lookup(rv)
+        n = model.num_orbitals
+        h = similar(rh)
+        s = similar(rs)
+        pos = similar(rr)
+        h_pair = Matrix{ComplexF64}(undef, n, n)
+        s_pair = Matrix{ComplexF64}(undef, n, n)
+        r_mid = Matrix{ComplexF64}(undef, n, n)
+        up, down = C._localized_spin_ranges(n, model.spin_ordering)
+        f_spin(a, b, c, r, m, soc, ord) = C._validate_localized_spin(a, b, c, r, m, soc, ord)
+        f_centers(c, u, d) = C._validate_localized_spin_centers(c, u, d)
+        f_proj(h_, s_, p_, l_, v_, rh_, rs_, rr_, lk_, hp_, sp_, rm_) =
+            C._project_localized_effective_operators!(
+                h_,
+                s_,
+                p_,
+                l_,
+                v_,
+                rh_,
+                rs_,
+                rr_,
+                lk_,
+                hp_,
+                sp_,
+                rm_,
+            )
+        f_res(l_, v_, rh_, rs_, rr_, lk_) =
+            (C._localized_partner_residuals(l_, v_, rh_, rs_, rr_, lk_); nothing)
+        f_diff(a, b) = (C._localized_diff_frobenius_and_max(a, b); nothing)
+        # Warm up every helper before measuring.
+        f_spin(
+            rh,
+            rs,
+            rr,
+            model.spin_representation,
+            model.magnetic_state,
+            model.spin_orbit_coupling,
+            model.spin_ordering,
+        )
+        f_centers(centers, up, down)
+        f_proj(h, s, pos, lat, rv, rh, rs, rr, lookup, h_pair, s_pair, r_mid)
+        f_res(lat, rv, rh, rs, rr, lookup)
+        f_diff(h, rh)
+        f_diff(pos, rr)
+        return (
+            spin = @allocated(
+                f_spin(
+                    rh,
+                    rs,
+                    rr,
+                    model.spin_representation,
+                    model.magnetic_state,
+                    model.spin_orbit_coupling,
+                    model.spin_ordering,
+                )
+            ),
+            centers = @allocated(f_centers(centers, up, down)),
+            project = @allocated(
+                f_proj(h, s, pos, lat, rv, rh, rs, rr, lookup, h_pair, s_pair, r_mid)
+            ),
+            residuals = @allocated(f_res(lat, rv, rh, rs, rr, lookup)),
+            diff3 = @allocated(f_diff(h, rh)),
+            diff4 = @allocated(f_diff(pos, rr)),
+        )
+    end
+
+    for ordering in (:blocked, :interleaved)
+        m = spin_chain(; ordering = ordering, mixing = false, representation = :collinear)
+        allocs = measure_helper_allocs(m)
+        @test allocs.spin == 0
+        @test allocs.centers == 0
+        @test allocs.project == 0
+        @test allocs.residuals == 0
+        @test allocs.diff3 == 0
+        @test allocs.diff4 == 0
+        # Verify spin center mismatch and S/r spin-identity violation are still rejected.
+        bad_centers = copy(m.orbital_centers_cartesian)
+        bad_centers[1, 1] += 0.1
+        @test_throws ArgumentError with_metadata(
+            m;
+            spin_representation = :collinear,
+            magnetic_state = :collinear,
+            spin_ordering = ordering,
+            orbital_centers_cartesian = bad_centers,
+        )
+        bad_s = copy(m.raw_overlap_r)
+        bad_s[1, 1, 1] += 1e-6
+        @test_throws ArgumentError C.NonorthogonalLocalizedModel(
+            lattice = m.lattice,
+            r_vectors = m.r_vectors,
+            hamiltonian_r = m.raw_hamiltonian_r,
+            overlap_r = bad_s,
+            position_r = m.raw_position_r,
+            spin_representation = :collinear,
+            magnetic_state = :collinear,
+            spin_ordering = ordering,
+        )
+    end
+
+    # Extreme-scale (no overflow/underflow) and NaN/Inf propagation boundaries.
+    big_a = ComplexF64[1e200 + 0im 0.0im; 0.0im 1e200 * im]
+    zero_b = zeros(ComplexF64, 2, 2)
+    frob_big, max_big = C._localized_diff_frobenius_and_max(big_a, zero_b)
+    @test isfinite(frob_big) && isapprox(frob_big, 1e200 * sqrt(2.0); rtol = 1e-14)
+    @test max_big == 1e200
+
+    tiny_a = ComplexF64[1e-200 + 0im 0.0im; 0.0im 1e-200 * im]
+    frob_tiny, max_tiny = C._localized_diff_frobenius_and_max(tiny_a, zero_b)
+    @test isfinite(frob_tiny) && frob_tiny > 0.0
+    @test isapprox(frob_tiny, 1e-200 * sqrt(2.0); rtol = 1e-14)
+    @test max_tiny == 1e-200
+
+    nan_re = ComplexF64[NaN + 0im 1.0 + 0im; 0.0im 0.0im]
+    frob_nr, max_nr = C._localized_diff_frobenius_and_max(nan_re, zero_b)
+    @test isnan(frob_nr) && isnan(max_nr)
+
+    nan_im_inf = ComplexF64[Inf + NaN * im 1.0 + 0im; 0.0im 0.0im]
+    frob_ni, max_ni = C._localized_diff_frobenius_and_max(nan_im_inf, zero_b)
+    @test isnan(frob_ni) && isnan(max_ni)
+
+    inf_only = ComplexF64[Inf + 0im 1.0 + 0im; 0.0im 0.0im]
+    frob_inf, max_inf = C._localized_diff_frobenius_and_max(inf_only, zero_b)
+    @test isinf(frob_inf) && isinf(max_inf)
+
+    # Bit-exact projection parity vs reference formula across home cell, +-R, and missing r.
+    lat = Float64[3.2 0.1 0.0; 0.0 3.4 0.2; 0.0 0.0 3.6]
+    rv = Int[0 1 -1; 0 0 0; 0 0 0]
+    rh = zeros(ComplexF64, 2, 2, 3)
+    rs = zeros(ComplexF64, 2, 2, 3)
+    rr = zeros(ComplexF64, 2, 2, 3, 3)
+    rh[:, :, 1] .= ComplexF64[0.5 0.2 + 0.1im; 0.2 - 0.1im -0.5]
+    rh[:, :, 2] .= ComplexF64[0.1 + 0.05im 0.3; 0.0 -0.1im]
+    rh[:, :, 3] .= ComplexF64[0.1 - 0.05im 0.02; 0.31 0.11im]
+    rs[:, :, 1] .= ComplexF64[1.0 0.05; 0.05 1.0]
+    rs[:, :, 2] .= ComplexF64[0.02 0.01; 0.0 0.02]
+    rs[:, :, 3] .= ComplexF64[0.02 0.0; 0.011 0.02]
+    rr[:, :, 1, 1] .= ComplexF64[0.1 0.03; 0.02 0.4]
+    rr[:, :, 1, 2] .= ComplexF64[0.05 0.01; 0.02 0.04]
+    rr[:, :, 1, 3] .= ComplexF64[-0.01 0.02; 0.0 0.01]
+    rh_snapshot = copy(rh)
+    rs_snapshot = copy(rs)
+    rr_snapshot = copy(rr)
+    m_def = @test_logs (:warn, r"Localized input defects") C.NonorthogonalLocalizedModel(
+        lattice = lat,
+        r_vectors = rv,
+        hamiltonian_r = rh,
+        overlap_r = rs,
+        position_r = rr,
+    )
+    # Caller arrays are never mutated.
+    @test rh == rh_snapshot && rs == rs_snapshot && rr == rr_snapshot
+    # Reference pair projection check.
+    @test m_def.hamiltonian_r[:, :, 1] == (rh[:, :, 1] / 2 + rh[:, :, 1]' / 2)'
+    @test m_def.hamiltonian_r[:, :, 2] == (rh[:, :, 2] / 2 + rh[:, :, 3]' / 2)
+    @test m_def.hamiltonian_r[:, :, 3] == (rh[:, :, 2] / 2 + rh[:, :, 3]' / 2)'
+    disp2 = lat' * rv[:, 2]
+    mid2 = rr[:, :, 1, 2] / 2 + rr[:, :, 1, 3]' / 2
+    shift2 = disp2[1] / 2 * m_def.overlap_r[:, :, 2]
+    @test m_def.position_r[:, :, 1, 2] == mid2 + shift2
+    @test m_def.position_r[:, :, 1, 3] == (mid2 - shift2)'
+    @test isapprox(
+        m_def.representation_diagnostics.adjustment.hamiltonian_frobenius_ev,
+        norm(m_def.hamiltonian_r - rh);
+        rtol = 1e-14,
+        atol = 0.0,
+    )
+    @test isapprox(
+        m_def.representation_diagnostics.adjustment.overlap_frobenius,
+        norm(m_def.overlap_r - rs);
+        rtol = 1e-14,
+        atol = 0.0,
+    )
+    @test isapprox(
+        m_def.representation_diagnostics.adjustment.position_frobenius_angstrom,
+        norm(m_def.position_r - rr);
+        rtol = 1e-14,
+        atol = 0.0,
+    )
+    @test m_def.representation_diagnostics.adjustment.hamiltonian_max_entry_ev ==
+          maximum(abs, m_def.hamiltonian_r - rh)
+    @test m_def.representation_diagnostics.adjustment.overlap_max_entry ==
+          maximum(abs, m_def.overlap_r - rs)
+    @test m_def.representation_diagnostics.adjustment.position_max_entry_angstrom ==
+          maximum(abs, m_def.position_r - rr)
+
+    # position_r = nothing path keeps nothing diagnostics cleanly.
+    m_no_r = @test_logs (:warn, r"Localized input defects") C.NonorthogonalLocalizedModel(
+        lattice = lat,
+        r_vectors = rv,
+        hamiltonian_r = view(rh, :, :, :),
+        overlap_r = view(rs, :, :, :),
+        position_r = nothing,
+    )
+    @test m_no_r.position_r === nothing && m_no_r.raw_position_r === nothing
+    @test m_no_r.representation_diagnostics.raw.position_translation_max_entry_angstrom === nothing
+    @test m_no_r.representation_diagnostics.adjustment.position_frobenius_angstrom === nothing
+    @test m_no_r.representation_diagnostics.adjustment.position_max_entry_angstrom === nothing
+    @test reinterpret(UInt8, vec(m_no_r.hamiltonian_r)) ==
+          reinterpret(UInt8, vec(m_def.hamiltonian_r))
+end
 end

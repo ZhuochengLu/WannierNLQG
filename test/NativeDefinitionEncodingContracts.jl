@@ -155,6 +155,137 @@ end
         end
         @test_throws ArgumentError IOModel.validate_native_response_symmetry_source(artifact)
         @test_throws ArgumentError IOModel.read_native_response_symmetry(current)
+
+        # Unknown definition schema version (99) is rejected explicitly.
+        unknown99 = deepcopy(payload)
+        unknown99["model_definition"]["schema"] = "wanniernlqg.native-model-definition/99"
+        unknown99_file = joinpath(directory, "unknown99.json")
+        write(unknown99_file, JSON3.write(unknown99))
+        @test_throws ArgumentError IOModel.read_native_response_symmetry(unknown99_file)
+    end
+end
+
+@testset "Compact localized retain_raw=false definition encoding v3/v5 and disambiguation" begin
+    lat = Matrix{Float64}(I, 3, 3)
+    rv = Int[0 1 -1; 0 0 0; 0 0 0]
+    h_base = zeros(ComplexF64, 2, 2, 3)
+    s_base = zeros(ComplexF64, 2, 2, 3)
+    r_base = zeros(ComplexF64, 2, 2, 3, 3)
+    h_base[:, :, 1] .= ComplexF64[0.4 0.2; 0.2 -0.4]
+    h_base[:, :, 2] .= ComplexF64[0.0 0.3; 0.0 0.0]
+    h_base[:, :, 3] .= ComplexF64[0.0 0.0; 0.3 0.0]
+    s_base[:, :, 1] .= Matrix{ComplexF64}(I, 2, 2)
+    r_base[1, 1, 1, 1] = 0.1
+    r_base[2, 2, 1, 1] = 0.35
+
+    # Two distinct anti-Hermitian raw perturbations with IDENTICAL effective operators AND identical scalar defect norms.
+    h_raw1 = copy(h_base)
+    h_raw1[1, 2, 1] += 1e-12
+    h_raw1[2, 1, 1] -= 1e-12
+    h_raw2 = copy(h_base)
+    h_raw2[1, 2, 1] -= 1e-12
+    h_raw2[2, 1, 1] += 1e-12
+    h_raw1_snap = copy(h_raw1)
+
+    m_ret1 = CoreModel.NonorthogonalLocalizedModel(
+        lattice = lat,
+        r_vectors = rv,
+        hamiltonian_r = h_raw1,
+        overlap_r = s_base,
+        position_r = r_base,
+        retain_raw = true,
+    )
+    m_cmp1 = CoreModel.NonorthogonalLocalizedModel(
+        lattice = lat,
+        r_vectors = rv,
+        hamiltonian_r = h_raw1,
+        overlap_r = s_base,
+        position_r = r_base,
+        retain_raw = false,
+    )
+    m_cmp2 = CoreModel.NonorthogonalLocalizedModel(
+        lattice = lat,
+        r_vectors = rv,
+        hamiltonian_r = h_raw2,
+        overlap_r = s_base,
+        position_r = r_base,
+        retain_raw = false,
+    )
+    m_cmp_no_r = CoreModel.NonorthogonalLocalizedModel(
+        lattice = lat,
+        r_vectors = rv,
+        hamiltonian_r = h_raw1,
+        overlap_r = s_base,
+        position_r = nothing,
+        retain_raw = false,
+    )
+
+    # Caller raw array was never mutated.
+    @test h_raw1 == h_raw1_snap
+    @test m_ret1.raw_arrays_retained === true && m_ret1.raw_position_provided === true
+    @test m_cmp1.raw_arrays_retained === false && m_cmp1.raw_position_provided === true
+    @test m_cmp1.raw_hamiltonian_r === nothing &&
+          m_cmp1.raw_overlap_r === nothing &&
+          m_cmp1.raw_position_r === nothing
+    @test m_cmp_no_r.raw_arrays_retained === false && m_cmp_no_r.raw_position_provided === false
+    @test m_cmp_no_r.raw_input_digests.position_sha256 === nothing
+
+    # Same effective arrays and scalar defects, but different raw SHA-256 digests!
+    @test m_cmp1.hamiltonian_r == m_cmp2.hamiltonian_r
+    @test m_cmp1.hamiltonian_r == m_ret1.hamiltonian_r
+    @test m_cmp1.representation_diagnostics == m_cmp2.representation_diagnostics
+    @test m_cmp1.raw_input_digests == m_ret1.raw_input_digests
+    @test m_cmp1.raw_input_digests.hamiltonian_sha256 != m_cmp2.raw_input_digests.hamiltonian_sha256
+
+    in_ret1 = CoreModel.NonorthogonalLocalizedInput(m_ret1; copy_data = false)
+    in_cmp1 = CoreModel.NonorthogonalLocalizedInput(m_cmp1; copy_data = false)
+    in_cmp2 = CoreModel.NonorthogonalLocalizedInput(m_cmp2; copy_data = false)
+    in_cmp_no_r = CoreModel.NonorthogonalLocalizedInput(m_cmp_no_r; copy_data = false)
+
+    # Legacy encodings v1/v2 remain rejected for compact models; v3 works for both retained and compact.
+    @test IOModel.default_native_definition_version(in_ret1) == 2
+    @test IOModel.default_native_definition_version(in_cmp1) == 3
+    @test_throws ArgumentError model_bytes(in_cmp1; version = 1)
+    @test_throws ArgumentError model_bytes(in_cmp1; version = 2)
+    @test_throws ArgumentError IOModel.native_model_definition_stream(
+        in_cmp1;
+        definition_version = 2,
+    )
+
+    bytes_cmp1 = model_bytes(in_cmp1; version = 3)
+    bytes_cmp2 = model_bytes(in_cmp2; version = 3)
+    bytes_ret1_v3 = model_bytes(in_ret1; version = 3)
+    bytes_no_r = model_bytes(in_cmp_no_r; version = 3)
+    @test startswith(
+        String(copy(bytes_cmp1)),
+        "wanniernlqg-nonorthogonal-localized-effective-spin-convention-v5-explicit-retention\n",
+    )
+    # Same effective, different raw -> different v5 definition bytes!
+    @test bytes_cmp1 != bytes_cmp2
+    # Retained vs compact -> different v5 definition bytes!
+    @test bytes_cmp1 != bytes_ret1_v3
+    # Absent position vs unretained position -> explicitly disambiguated in v5!
+    @test occursin("field:raw_position_r;status=not_retained", String(copy(bytes_cmp1)))
+    @test occursin("field:position_r;status=not_provided", String(copy(bytes_no_r)))
+    @test occursin("field:raw_position_r;status=not_provided", String(copy(bytes_no_r)))
+
+    # Symmetry artifact round-trip with schema wanniernlqg.native-model-definition/3.
+    mktempdir() do directory
+        ops = [
+            PointOrbitalSymmetryOperation(
+                rotation_fractional = Matrix{Int}(I, 3, 3),
+                representation = Matrix{ComplexF64}(I, 2, 2),
+            ),
+        ]
+        path = joinpath(directory, "compact_sym.json")
+        IOModel.write_native_symmetry_artifact(path, in_cmp1, ops)
+        payload = JSON3.read(read(path, String), Dict{String, Any})
+        @test payload["model_definition"]["schema"] == "wanniernlqg.native-model-definition/3"
+        art = IOModel.read_native_response_symmetry(path)
+        @test art.definition_version == 3
+        @test IOModel.validate_native_response_symmetry_model(art, in_cmp1) === nothing
+        @test_throws ArgumentError IOModel.validate_native_response_symmetry_model(art, in_cmp2)
+        @test_throws ArgumentError IOModel.validate_native_response_symmetry_model(art, in_ret1)
     end
 end
 end

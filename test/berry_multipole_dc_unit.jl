@@ -1,6 +1,29 @@
 module BerryMultipoleDCUnit
 using Test, LinearAlgebra, WannierNLQG
 const R=WannierNLQG.Responses
+@testset "Multipole slice writer rejects multiple chemical potentials" begin
+    mktempdir() do root
+        for (stem, component) in (("bcdck", (1, 2, 3)), ("bcqck", (1, 2, 3, 1)))
+            @test_throws ArgumentError("BERRY_MULTIPOLE_KSLICE_REQUIRES_SINGLE_FERMI_ENERGY") WannierNLQG.IO.write_berry_multipole_kslice(
+                root,
+                stem,
+                zeros(1, 3),
+                [0.0, 0.3],
+                300.0,
+                10.0,
+                zeros(1, 2, 1),
+                [component],
+                zeros(1, 2, 1),
+                [component];
+                moment_unit = "moment",
+                conductivity_unit = "conductivity",
+                metadata = (;),
+            )
+            @test isempty(readdir(root))
+        end
+    end
+end
+
 @testset "independent DC occupation and broadening controls" begin
     @test_throws ArgumentError R.BerryMultipoleDCParameters(
         relaxation_time_fs = 1,

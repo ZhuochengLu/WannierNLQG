@@ -2,6 +2,7 @@
 """Exercise scheduler contracts using executable fake Julia processes."""
 
 import contextlib
+import hashlib
 import importlib.util
 import io
 import json
@@ -13,6 +14,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import types
 import unittest
 from unittest.mock import patch
 
@@ -139,8 +141,8 @@ class SchedulerTests(unittest.TestCase):
     def test_coverage_isolation_and_mpi_exclusivity(self):
         result = self.execute()
         self.assertEqual(result["status"], "PASS")
-        self.assertEqual(len(result["tasks"]), 7)
-        self.assertEqual(len({row["task"] for row in result["tasks"]}), 7)
+        self.assertEqual(len(result["tasks"]), 6)
+        self.assertEqual(len({row["task"] for row in result["tasks"]}), 6)
         intervals = {}
         for row in result["tasks"]:
             directory = self.output / row["task"]
@@ -173,7 +175,7 @@ class SchedulerTests(unittest.TestCase):
             runner.run_suite(runner.suite_tasks("fast"), str(self.julia), self.directory / "insufficient", 2, 2)
 
     def test_budget_allows_small_jobs_but_serializes_large_jobs(self):
-        tasks = [runner.Task(name, "full-shard", name) for name in ("thread-determinism", "star-gauge-thread", "wannier-core")]
+        tasks = [runner.Task(name, "full-shard", name) for name in ("thread-determinism", "interfaces-and-symmetry", "wannier-core")]
         result = self.execute(tasks, budget=8, jobs=3)
         self.assertEqual(result["status"], "PASS")
         events = []
@@ -192,7 +194,7 @@ class SchedulerTests(unittest.TestCase):
         tasks = runner.suite_tasks('full', 'bounded11')
         result = self.execute(tasks, budget=12, jobs=2)
         self.assertEqual(result['status'], 'PASS')
-        self.assertEqual(len(result['tasks']), 7)
+        self.assertEqual(len(result['tasks']), 6)
         self.assertEqual(result['mpi_profile'], 'bounded11')
         self.assertEqual(result['cpu_slots_per_task']['mpi-only'], 12)
         self.assertEqual(result['mpi_untested_scope']['rank_scales'], [16])
@@ -216,14 +218,11 @@ class SchedulerTests(unittest.TestCase):
     def test_ci8_profile_is_explicit_and_keeps_small_empty_owner_fixtures(self):
         contract = runner.mpi_contract('ci8')
         plan = contract['mpi_rank_plan']
-        self.assertEqual(plan['wannierization'], [1, 2, 4, 8])
         self.assertEqual(plan['adaptive'], [1, 2, 8])
-        self.assertEqual(plan['u_empty_owner_fixture'], 'empty-owner-1d')
         self.assertEqual(plan['adaptive_packet_fixture'], 'short-packet')
         self.assertEqual(runner.task_cpu_slots(runner.Task('mpi-only', 'mpi-only', mpi_profile='ci8'), 1), 9)
         self.assertIn(16, contract['mpi_untested_scope']['rank_scales'])
-        self.assertEqual(len(contract['mpi_untested_scope']['normal_empty_owner_boundaries']), 2)
-        self.assertEqual(runner.mpi_contract()['mpi_rank_plan']['wannierization'], [1, 2, 4, 8, 16])
+        self.assertEqual(len(contract['mpi_untested_scope']['normal_empty_owner_boundaries']), 1)
         self.assertEqual(runner.mpi_contract()['mpi_rank_plan']['adaptive'], [1, 16])
         plan['adaptive'].append(16)
         self.assertEqual(runner.mpi_contract('ci8')['mpi_rank_plan']['adaptive'], [1, 2, 8])
@@ -245,9 +244,8 @@ class SchedulerTests(unittest.TestCase):
         tasks = runner.suite_tasks('full', 'air3')
         result = self.execute(tasks, budget=5, jobs=2)
         self.assertEqual(result['status'], 'PASS')
-        self.assertEqual(len(result['tasks']), 7)
+        self.assertEqual(len(result['tasks']), 6)
         self.assertEqual(result['mpi_profile'], 'air3')
-        self.assertEqual(result['mpi_rank_plan']['wannierization'], [1, 2, 3])
         self.assertEqual(result['mpi_rank_plan']['adaptive'], [1, 2, 3])
         self.assertEqual(result['cpu_slots_per_task']['mpi-only'], 4)
         self.assertEqual(result['mpi_untested_scope']['rank_scales'], [4, 8, 11, 12, 16])
@@ -387,7 +385,7 @@ class DevelopmentSelections(unittest.TestCase):
     """Complete items, partial coverage, unchanged failed attempts and fresh recovery."""
     def test_selection_is_explicit_canonical_and_rejects_ambiguous_requests(self):
         self.assertEqual([t.name for t in runner.suite_tasks('full','air3',['wannier-core','fast'])], ['fast','wannier-core'])
-        self.assertEqual(len(runner.suite_tasks('full','air3')),7)
+        self.assertEqual(len(runner.suite_tasks('full','air3')),6)
         for suite,selection in [('full',[]),('full',['fast','fast']),('full',['unknown']),('fast',['fast']),('mpi-only',['mpi-only'])]:
             with self.subTest(suite=suite,selection=selection), self.assertRaises(ValueError):
                 runner.suite_tasks(suite,'air3',selection)
@@ -407,6 +405,436 @@ class DevelopmentSelections(unittest.TestCase):
             self.assertEqual(summary['coverage_scope'],'PARTIAL_ENGINEERING_COVERAGE')
             self.assertEqual((root/'failed/summary.json').read_bytes(),original)
             with contextlib.redirect_stderr(io.StringIO()),self.assertRaises(SystemExit):execute('failed')
+
+
+FAKE_FAST_SHARD = r'''#!/usr/bin/env python3
+import json, os, pathlib, sys, time
+task = os.environ['WANNIERNLQG_TEST_TASK_ID']
+shard = os.environ['WANNIERNLQG_FAST_SHARD']
+directory = pathlib.Path(os.environ['WANNIERNLQG_TEST_OUTPUT_ROOT']).parent
+(directory / 'environment.json').write_text(json.dumps(dict(os.environ)))
+(directory / 'argv.json').write_text(json.dumps(sys.argv))
+(directory / 'started').write_text(str(time.monotonic()))
+time.sleep(0.15)
+(directory / 'ended').write_text(str(time.monotonic()))
+print('Testing WannierNLQG tests passed')
+if os.environ.get('FAKE_SHARD_MISSING') != shard:
+    print(f'[test-suite:complete] mode=fast shard={shard} elapsed_s=0.15')
+if os.environ.get('FAKE_SHARD_WRAPPER_MISSING') != shard:
+    print('WANNIERNLQG_TEST_TASK_COMPLETE:' + task)
+sys.exit(9 if os.environ.get('FAKE_SHARD_FAIL') == shard else 0)
+'''
+
+
+class FastShardingTests(unittest.TestCase):
+    """Verify balanced concurrent Fast sharding, isolation, aggregation, and fail-closed checks."""
+
+    def setUp(self):
+        self.temporary = tempfile.TemporaryDirectory()
+        self.directory = Path(self.temporary.name).resolve()
+        self.julia = self.directory / "fake-fast-julia"
+        self.julia.write_text(FAKE_FAST_SHARD)
+        self.julia.chmod(0o755)
+        self.output = self.directory / "results"
+
+    def tearDown(self):
+        self.temporary.cleanup()
+
+    def test_concurrent_fast_shards_aggregate_pass_and_enforce_isolation(self):
+        self.assertEqual(runner.fast_shard_specs(4), ("readiness", "1/3", "2/3", "3/3"))
+        self.assertEqual(runner.task_cpu_slots(runner.Task("fast", "fast"), 4), 8)
+        self.assertEqual(runner.task_cpu_slots(runner.Task("fast", "fast"), 6), 12)
+        result = runner.run_suite(
+            runner.suite_tasks("fast"),
+            str(self.julia),
+            self.output,
+            jobs=4,
+            cpu_budget=8,
+            owned_group=True,
+        )
+        self.assertEqual(result["status"], "PASS")
+        self.assertEqual(len(result["tasks"]), 1)
+        fast = result["tasks"][0]
+        self.assertEqual(fast["task"], "fast")
+        self.assertEqual(fast["status"], "PASS")
+        self.assertEqual(fast["exit_code"], 0)
+        self.assertTrue(fast["completion_marker"])
+        self.assertEqual(fast["cpu_slots"], 8)
+        self.assertIsNone(fast["command"])
+        self.assertEqual(fast["command_mode"], "sharded")
+        self.assertEqual(
+            fast["fast_sharding"],
+            {
+                "schema": runner.SHARDED_FAST_SCHEMA,
+                "enabled": True,
+                "worker_count": 4,
+                "scientific_shards": 3,
+                "readiness_shard": "readiness",
+                "shard_specs": ["readiness", "1/3", "2/3", "3/3"],
+            },
+        )
+        self.assertEqual([row["shard"] for row in fast["shards"]], ["readiness", "1/3", "2/3", "3/3"])
+        log_text = Path(fast["log"]).read_text()
+        self.assertIn("Testing WannierNLQG tests passed", log_text)
+        self.assertNotIn("mode=fast shard=none", log_text)
+        self.assertNotRegex(log_text, r"(?m)^WANNIERNLQG_TEST_TASK_COMPLETE:fast$")
+        self.assertIn(f"=== [fast-sharded-summary] schema={runner.SHARDED_FAST_SCHEMA} status=PASS shards=4", log_text)
+        self.assertEqual(hashlib.sha256(Path(fast["log"]).read_bytes()).hexdigest(), fast["log_sha256"])
+        tmpdirs = set()
+        for row in fast["shards"]:
+            self.assertEqual(row["status"], "PASS")
+            self.assertTrue(row["outer_completion_marker"])
+            self.assertTrue(row["inner_completion_marker"])
+            self.assertEqual(row["environment_selection"], runner.fast_shard_environment_selection(row["shard"]))
+            shard_dir = Path(row["log"]).parent
+            env = json.loads((shard_dir / "environment.json").read_text())
+            argv = json.loads((shard_dir / "argv.json").read_text())
+            self.assertEqual(env["WANNIERNLQG_FAST_SHARD"], row["shard"])
+            self.assertEqual(env["WANNIERNLQG_READINESS_JOBS"], "1")
+            self.assertEqual(env["OPENBLAS_NUM_THREADS"], "1")
+            self.assertEqual(env["JULIA_NUM_THREADS"], "1")
+            self.assertEqual(env["JULIA_PKG_PRECOMPILE_AUTO"], "0")
+            self.assertIn("--compiled-modules=existing", argv)
+            self.assertIn("--pkgimages=existing", argv)
+            tmpdirs.add(env["TMPDIR"])
+        self.assertEqual(len(tmpdirs), 4)
+        for temp_dir in tmpdirs:
+            self.assertFalse(Path(temp_dir).exists(), f"fast shard tempdir leaked: {temp_dir}")
+
+    def test_concurrent_fast_shards_fail_closed_on_single_shard_failure_or_missing_marker(self):
+        for env_key, env_val, expect_rc in (
+            ("FAKE_SHARD_FAIL", "2/3", 9),
+            ("FAKE_SHARD_MISSING", "readiness", 1),
+            ("FAKE_SHARD_WRAPPER_MISSING", "1/3", 1),
+        ):
+            out = self.directory / f"fail-{env_key}"
+            with patch.dict(os.environ, {env_key: env_val}):
+                result = runner.run_suite(
+                    runner.suite_tasks("fast"),
+                    str(self.julia),
+                    out,
+                    jobs=4,
+                    cpu_budget=8,
+                    owned_group=True,
+                )
+            self.assertEqual(result["status"], "FAIL")
+            fast = result["tasks"][0]
+            self.assertEqual(fast["status"], "FAIL")
+            self.assertEqual(fast["exit_code"], expect_rc)
+            self.assertFalse(fast["completion_marker"])
+            log_text = Path(fast["log"]).read_text()
+            self.assertIn("status=FAIL", log_text)
+        with self.assertRaises(ValueError):
+            runner.run_suite(runner.suite_tasks("fast"), str(self.julia), self.directory / "low-budget", jobs=4, cpu_budget=7)
+
+    def test_sharded_fast_interrupt_during_log_aggregation_reports_interrupted(self):
+        interruption = [False]
+        orig_read_bytes = Path.read_bytes
+        calls = [0]
+
+        def interrupting_read_bytes(path_obj):
+            data = orig_read_bytes(path_obj)
+            if path_obj.name == "test.log" and "shards" in path_obj.parts:
+                calls[0] += 1
+                if calls[0] == 5:  # Trigger during final log aggregation after all 4 shards collected.
+                    interruption[0] = True
+            return data
+
+        with patch.object(Path, "read_bytes", autospec=True, side_effect=interrupting_read_bytes):
+            summary = runner._run_suite(
+                runner.suite_tasks("fast"),
+                str(self.julia),
+                self.directory / "agg-interrupt",
+                jobs=4,
+                cpu_budget=8,
+                interruption=interruption,
+                owned_group=True,
+            )
+        self.assertEqual(summary["status"], "INTERRUPTED")
+        fast = summary["tasks"][0]
+        self.assertEqual(fast["status"], "INTERRUPTED")
+        self.assertEqual(fast["exit_code"], 130)
+        self.assertFalse(fast["completion_marker"])
+
+    def test_sharded_fast_oserror_after_launch_terminates_active_shards_and_cleans_tempdirs(self):
+        sleeper = self.directory / "sleep-fast-julia"
+        sleeper.write_text(
+            "#!/usr/bin/env python3\n"
+            "import os, pathlib, time\n"
+            "d = pathlib.Path(os.environ['WANNIERNLQG_TEST_OUTPUT_ROOT']).parent\n"
+            "(d / 'pid.txt').write_text(str(os.getpid()))\n"
+            "(d / 'tmpdir.txt').write_text(os.environ['TMPDIR'])\n"
+            "time.sleep(30)\n"
+        )
+        sleeper.chmod(0o755)
+        real_mkdtemp = tempfile.mkdtemp
+        created: list[Path] = []
+
+        def failing_second_mkdtemp(*args, **kwargs):
+            if len(created) == 1:
+                # Give shard 1 a moment to start so we verify actual live-process termination.
+                time.sleep(0.15)
+                raise OSError("simulated mkdtemp failure")
+            path = real_mkdtemp(*args, **kwargs)
+            created.append(Path(path))
+            return path
+
+        out = self.directory / "oserror-cleanup"
+        with patch.object(runner.tempfile, "mkdtemp", side_effect=failing_second_mkdtemp):
+            with self.assertRaisesRegex(OSError, "simulated mkdtemp failure"):
+                runner.run_suite(
+                    runner.suite_tasks("fast"),
+                    str(sleeper),
+                    out,
+                    jobs=4,
+                    cpu_budget=8,
+                    owned_group=True,
+                )
+        self.assertEqual(len(created), 1)
+        self.assertFalse(created[0].exists(), "launched shard tempdir leaked after OSError")
+        pid_file = out / "fast" / "shards" / "readiness" / "pid.txt"
+        if pid_file.exists():
+            pid = int(pid_file.read_text().strip())
+            with self.assertRaises(ProcessLookupError):
+                os.kill(pid, 0)
+
+    def test_sharded_fast_interrupt_during_agg_read_and_summary_write_reports_interrupted(self):
+        # 1) Interrupt arriving during final aggregate log read_bytes must mark BOTH fast and suite INTERRUPTED.
+        interruption = [False]
+        orig_read_bytes = Path.read_bytes
+
+        def interrupting_agg_read(path_obj):
+            data = orig_read_bytes(path_obj)
+            if path_obj.name == "test.log" and "shards" not in path_obj.parts:
+                interruption[0] = True
+            return data
+
+        with patch.object(Path, "read_bytes", autospec=True, side_effect=interrupting_agg_read):
+            summary = runner._run_suite(
+                runner.suite_tasks("fast"),
+                str(self.julia),
+                self.directory / "agg-read-interrupt",
+                jobs=4,
+                cpu_budget=8,
+                interruption=interruption,
+                owned_group=True,
+            )
+        self.assertEqual(summary["status"], "INTERRUPTED")
+        self.assertEqual(summary["tasks"][0]["status"], "INTERRUPTED")
+        self.assertEqual(summary["tasks"][0]["exit_code"], 130)
+        self.assertFalse(summary["tasks"][0]["completion_marker"])
+
+        # 2) Interrupt arriving during summary.json write_text must rewrite summary as INTERRUPTED.
+        interruption2 = [False]
+        orig_write_text = Path.write_text
+        fired = [False]
+
+        def interrupting_summary_write(path_obj, text, *args, **kwargs):
+            res = orig_write_text(path_obj, text, *args, **kwargs)
+            if path_obj.name == "summary.json" and not fired[0]:
+                fired[0] = True
+                interruption2[0] = True
+            return res
+
+        out2 = self.directory / "summary-write-interrupt"
+        with patch.object(Path, "write_text", autospec=True, side_effect=interrupting_summary_write):
+            summary2 = runner._run_suite(
+                runner.suite_tasks("fast"),
+                str(self.julia),
+                out2,
+                jobs=4,
+                cpu_budget=8,
+                interruption=interruption2,
+                owned_group=True,
+            )
+        self.assertEqual(summary2["status"], "INTERRUPTED")
+        disk_summary = json.loads((out2 / "summary.json").read_text())
+        self.assertEqual(disk_summary["status"], "INTERRUPTED")
+        self.assertEqual(disk_summary["tasks"][0]["status"], "INTERRUPTED")
+        self.assertEqual(disk_summary["tasks"][0]["exit_code"], 130)
+
+    def test_terminate_and_reap_active_reaps_all_pids_despite_log_read_oserror(self):
+        class DummyHandle:
+            def __init__(self):
+                self.closed = False
+
+            def close(self):
+                self.closed = True
+
+        h1, h2 = DummyHandle(), DummyHandle()
+        active = {
+            10001: {"log_handle": h1, "spec": "readiness"},
+            10002: {"log_handle": h2, "spec": "1/3"},
+        }
+        killed: list[tuple[int, int]] = []
+        waited: list[int] = []
+        finalized: list[str] = []
+
+        def fake_kill(pid, sig):
+            killed.append((pid, sig))
+
+        def fake_wait4(pid, opts):
+            waited.append(pid)
+            return pid, 0, None
+
+        def failing_finalize(entry, status, usage):
+            finalized.append(entry["spec"])
+            if entry["spec"] == "readiness":
+                raise OSError("simulated corrupt log read")
+
+        with patch.object(runner.os, "kill", side_effect=fake_kill), patch.object(
+            runner.os, "wait4", side_effect=fake_wait4
+        ):
+            runner._terminate_and_reap_active(active, True, failing_finalize)
+        self.assertEqual(active, {})
+        self.assertTrue(h1.closed and h2.closed)
+        self.assertEqual(sorted(waited), [10001, 10002])
+        self.assertEqual(sorted(finalized), ["1/3", "readiness"])
+        self.assertTrue(any(pid == 10002 and sig == signal.SIGTERM for pid, sig in killed))
+
+    def test_sharded_fast_popen_oserror_aborts_subsequent_launches_and_reaps_active(self):
+        sleeper = self.directory / "sleep-popen-julia"
+        sleeper.write_text(
+            "#!/usr/bin/env python3\n"
+            "import os, pathlib, time\n"
+            "d = pathlib.Path(os.environ['WANNIERNLQG_TEST_OUTPUT_ROOT']).parent\n"
+            "(d / 'pid.txt').write_text(str(os.getpid()))\n"
+            "time.sleep(30)\n"
+        )
+        sleeper.chmod(0o755)
+        real_popen = subprocess.Popen
+        calls = [0]
+
+        def failing_second_popen(*args, **kwargs):
+            calls[0] += 1
+            if calls[0] == 2:
+                time.sleep(0.1)
+                raise OSError("simulated spawn failure")
+            return real_popen(*args, **kwargs)
+
+        out = self.directory / "popen-oserror"
+        with patch.object(runner.subprocess, "Popen", side_effect=failing_second_popen):
+            summary = runner.run_suite(
+                runner.suite_tasks("fast"),
+                str(sleeper),
+                out,
+                jobs=4,
+                cpu_budget=8,
+                owned_group=True,
+            )
+        self.assertEqual(calls[0], 2, "must not launch shards 3 and 4 after shard 2 Popen OSError")
+        self.assertEqual(summary["status"], "FAIL")
+        shards = {row["shard"]: row for row in summary["tasks"][0]["shards"]}
+        self.assertEqual(shards["1/3"]["status"], "INVALID_ENVIRONMENT")
+        self.assertEqual(shards["2/3"]["status"], "NOT_RUN")
+        self.assertEqual(shards["3/3"]["status"], "NOT_RUN")
+        pid_file = out / "fast" / "shards" / "readiness" / "pid.txt"
+        if pid_file.exists():
+            pid = int(pid_file.read_text().strip())
+            with self.assertRaises(ProcessLookupError):
+                os.kill(pid, 0)
+
+    def test_ordinary_fast_interrupt_with_log_oserror_preserves_summary(self):
+        fake_usage = types.SimpleNamespace(ru_utime=0.05, ru_stime=0.02, ru_maxrss=4096)
+        interruption = [False]
+
+        class FakeProc:
+            def __init__(self, pid):
+                self.pid = pid
+                self.returncode = None
+
+        def fake_popen(*args, **kwargs):
+            return FakeProc(20001)
+
+        def fake_wait4(pid, flags):
+            interruption[0] = True
+            return pid, 0, fake_usage
+
+        real_read_bytes = Path.read_bytes
+
+        def failing_read_bytes(path_obj):
+            if path_obj.name == "test.log":
+                raise OSError("simulated unreadable ordinary task log")
+            return real_read_bytes(path_obj)
+
+        out = self.directory / "ordinary-interrupt-log-oserror"
+        with patch.object(runner.subprocess, "Popen", side_effect=fake_popen), patch.object(
+            runner.os, "wait4", side_effect=fake_wait4
+        ), patch.object(runner.os, "kill"), patch.object(Path, "read_bytes", failing_read_bytes):
+            summary = runner._run_suite(
+                runner.suite_tasks("fast"),
+                "/bin/true",
+                out,
+                jobs=1,
+                cpu_budget=2,
+                interruption=interruption,
+                owned_group=True,
+            )
+        self.assertTrue((out / "summary.json").is_file())
+        self.assertEqual(summary["status"], "INTERRUPTED")
+        self.assertEqual(len(summary["tasks"]), 1)
+        row = summary["tasks"][0]
+        self.assertEqual(row["task"], "fast")
+        self.assertEqual(row["pid"], 20001)
+        self.assertEqual(row["status"], "INTERRUPTED")
+        self.assertIs(row["completion_marker"], False)
+        self.assertIsNone(row["log_sha256"])
+        self.assertIn("simulated unreadable ordinary task log", row["log_read_error"])
+
+    def test_sharded_fast_interrupt_with_readiness_log_oserror_not_marked_not_run(self):
+        fake_usage = types.SimpleNamespace(ru_utime=0.04, ru_stime=0.01, ru_maxrss=8192)
+        interruption = [False]
+        launched = [0]
+
+        class FakeProc:
+            def __init__(self, pid):
+                self.pid = pid
+                self.returncode = None
+
+        def fake_popen(*args, **kwargs):
+            launched[0] += 1
+            pid = 30000 + launched[0]
+            if launched[0] == 2:
+                interruption[0] = True
+            return FakeProc(pid)
+
+        def fake_wait4(pid, flags):
+            return pid, 0, fake_usage
+
+        real_read_bytes = Path.read_bytes
+
+        def failing_read_bytes(path_obj):
+            if path_obj.parent.name == "readiness" and path_obj.name == "test.log":
+                raise OSError("simulated unreadable readiness shard log")
+            return real_read_bytes(path_obj)
+
+        out = self.directory / "sharded-interrupt-log-oserror"
+        with patch.object(runner.subprocess, "Popen", side_effect=fake_popen), patch.object(
+            runner.os, "wait4", side_effect=fake_wait4
+        ), patch.object(runner.os, "kill"), patch.object(Path, "read_bytes", failing_read_bytes):
+            summary = runner._run_suite(
+                runner.suite_tasks("fast"),
+                "/bin/true",
+                out,
+                jobs=4,
+                cpu_budget=8,
+                interruption=interruption,
+                owned_group=True,
+            )
+        self.assertTrue((out / "summary.json").is_file())
+        self.assertEqual(summary["status"], "INTERRUPTED")
+        fast_row = summary["tasks"][0]
+        self.assertEqual(fast_row["status"], "INTERRUPTED")
+        shards = {row["shard"]: row for row in fast_row["shards"]}
+        self.assertEqual(shards["readiness"]["status"], "INTERRUPTED")
+        self.assertEqual(shards["readiness"]["pid"], 30001)
+        self.assertIs(shards["readiness"]["completion_marker"], False)
+        self.assertIsNone(shards["readiness"]["log_sha256"])
+        self.assertIn("simulated unreadable readiness shard log", shards["readiness"]["log_read_error"])
+        self.assertEqual(shards["1/3"]["status"], "INTERRUPTED")
+        self.assertEqual(shards["1/3"]["pid"], 30002)
+        self.assertEqual(shards["2/3"]["status"], "NOT_RUN")
+        self.assertEqual(shards["3/3"]["status"], "NOT_RUN")
 
 
 class ActualSchedulerResult(unittest.TextTestResult):
@@ -437,6 +865,7 @@ def write_actual_scheduler_result(result):
             raise ValueError('scheduler result requires an existing exact private output directory')
         (directory / 'scheduler_actual_result.json').write_text(json.dumps(value, indent=2) + '\n')
     return value
+
 
 
 if __name__ == "__main__":

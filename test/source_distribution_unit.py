@@ -1,12 +1,14 @@
 """Exercise export boundaries without Julia, launchers, numerical work or source edits."""
 import importlib.util
 import json
+import os
 import tomllib
 from pathlib import Path
 import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 spec = importlib.util.spec_from_file_location('distribution', ROOT / 'scripts/export_public_source.py')
@@ -124,8 +126,9 @@ class DistributionBoundaryTests(unittest.TestCase):
             distribution.audit_closure(dict(public, **{'test/Other.jl': b'include("archive/supports/SharedFixtureHelper.jl")'}), private, [])
 
     def test_ignored_bytes_are_commit_bound(self):
-        with tempfile.TemporaryDirectory() as temporary:
-            root = Path(temporary)
+        with tempfile.TemporaryDirectory() as temporary, patch.dict(os.environ, {'TMPDIR': temporary}):
+            root = Path(temporary) / 'repository'
+            root.mkdir()
             (root / '.gitignore').write_text('ignored.toml\n')
             (root / 'ignored.toml').write_text('original\n')
             subprocess.run(['git', 'init', '--quiet', str(root)], check=True)
@@ -147,6 +150,23 @@ class DistributionBoundaryTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'attachment drift'):
             distribution.project(source, policy)
 
+    def test_extracted_diamond_payload_is_classified(self):
+        policy = json.loads((ROOT / 'scripts/source_distribution.json').read_text())
+        classified = {path for feature in policy['features'].values() for path in feature['paths']}
+        extracted = {path.relative_to(ROOT).as_posix() for path in (ROOT / 'lib').rglob('*') if path.is_file()}
+        self.assertTrue(extracted)
+        self.assertLessEqual(extracted, classified)
+        self.assertIn('test/test_diamond_decoupling.jl', classified)
+        for old in ('src/Core/', 'src/IO/', 'src/SymmetryFoundation/',
+                    'src/WannierProjection/', 'src/MatrixElements/', 'src/Responses/',
+                    'ext/WannierNLQGWannierizationExt/fast_engine/'):
+            self.assertFalse(any(path.startswith(old) for path in classified))
+        for package in ('WannierNLQGBase', 'WannierNLQGWannier', 'WannierNLQGResponses'):
+            project = tomllib.loads((ROOT / 'lib' / package / 'Project.toml').read_text())
+            lock = tomllib.loads((ROOT / 'lib' / package / 'Manifest.toml').read_text())
+            self.assertEqual(project['version'], '1.3.0')
+            self.assertEqual(lock['julia_version'], '1.13.0')
+
     def test_actual_policy_projects(self):
         policy = json.loads((ROOT / 'scripts/source_distribution.json').read_text())
         source = distribution.files(ROOT)
@@ -155,12 +175,12 @@ class DistributionBoundaryTests(unittest.TestCase):
         public_gate = public['scripts/check_structure_boundaries.jl'].decode()
         self.assertIn('expected_negative_sawf_flat_reads = Set{String}()', public_gate)
         self.assertNotIn('ordinary_default.win_file', public_gate)
-        self.assertIn('src/MatrixElements/NonorthogonalMatrixElements.jl', public)
-        self.assertIn('src/MatrixElements/Interpolated/MixedFourierMatrixElements.jl', public)
+        self.assertIn('lib/WannierNLQGResponses/src/MatrixElements/NonorthogonalMatrixElements.jl', public)
+        self.assertIn('lib/WannierNLQGResponses/src/MatrixElements/Interpolated/MixedFourierMatrixElements.jl', public)
         self.assertIn('src/FirstUse/RepresentativePublicWorkloads.jl', public)
         self.assertIn('MPI', json.loads(public['scripts/source_distribution.json'])['features']['public-core']['dependencies'])
         self.assertIn('test/support/CurrentScientificValues.jl', public)
-        matrix = public['src/MatrixElements/MatrixElementsModule.jl'].decode()
+        matrix = public['lib/WannierNLQGResponses/src/MatrixElements/MatrixElementsModule.jl'].decode()
         for leaf in ('OrthogonalGeometryDerivativePlan.jl', 'OrthogonalGeometryJets.jl'):
             self.assertIn('Interpolated/' + leaf, matrix)
         # The ordinary public replica-plan consumer shares this module import with
@@ -210,6 +230,36 @@ class DistributionBoundaryTests(unittest.TestCase):
         self.assertIn('def test_interrupt_worker_rejects_unregistered_inputs_before_launch', worker)
         self.assertIn('alias.symlink_to(self.directory, target_is_directory=True)', worker)
         self.assertIn('self.julia.write_text(FAKE +', worker)
+
+
+    def test_public_projection_retains_delimited_files_runtime_run_and_clean_bindings(self):
+        policy = json.loads((ROOT / 'scripts/source_distribution.json').read_text())
+        public, _ = distribution.project(distribution.files(ROOT), policy)
+        test_project = tomllib.loads(public['test/Project.toml'].decode())
+        self.assertEqual(test_project['deps'].get('DelimitedFiles'), '8bb1440f-4735-579b-a4ab-409b98df4dab')
+        self.assertEqual(test_project['compat'].get('DelimitedFiles'), '1.9.1')
+        test_manifest = tomllib.loads(public['test/Manifest.toml'].decode())
+        self.assertEqual(test_manifest.get('project_hash'), '3fb47a5282467a24f909d9c75a06c7454ee326b3')
+        self.assertEqual(test_manifest['deps']['DelimitedFiles'][0]['version'], '1.9.1')
+        workflow_runtime = public['src/Runtime/WorkflowRuntime.jl'].decode()
+        using_block = workflow_runtime.split('using WannierNLQGResponses.Runtime:', 1)[1].split('\n\n', 1)[0]
+        import_block = workflow_runtime.split('import WannierNLQGResponses.Runtime:', 1)[1].split('\n\n', 1)[0]
+        export_block = workflow_runtime.split('\nexport ', 1)[1].split('\n\n', 1)[0]
+        self.assertIn('\n    run,\n', using_block + '\n')
+        self.assertIn('\n    run,\n', export_block + '\n')
+        self.assertNotIn('_pair_typed_vertex_reader', workflow_runtime)
+        facade = public['src/WannierNLQG.jl'].decode()
+        facade_runtime_block = facade.split('using .Runtime:', 1)[1].split('\n\n', 1)[0]
+        facade_runtime_symbols = [tok.strip().rstrip(',') for tok in facade_runtime_block.split() if tok.strip().rstrip(',')]
+        runtime_bound_symbols = {tok.strip().rstrip(',') for tok in (using_block + '\n' + import_block).split() if tok.strip().rstrip(',')}
+        runtime_export_symbols = {tok.strip().rstrip(',') for tok in export_block.split() if tok.strip().rstrip(',')}
+        self.assertTrue(facade_runtime_symbols)
+        for symbol in facade_runtime_symbols:
+            self.assertIn(symbol, runtime_bound_symbols)
+            self.assertIn(symbol, runtime_export_symbols)
+        run_tests_unit = public['test/run_tests_unit.py'].decode()
+        self.assertIn('class ActualSchedulerResult(', run_tests_unit)
+        self.assertIn('def write_actual_scheduler_result(', run_tests_unit)
 
 
 if __name__ == '__main__':

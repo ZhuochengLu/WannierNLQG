@@ -50,8 +50,18 @@ end
     ])
     @test mixed.source_gauge_required
 
-    execution_source =
-        read(joinpath(ROOT, "src", "Runtime", "Setup", "FourierExecutionPlan.jl"), String)
+    execution_source = read(
+        joinpath(
+            ROOT,
+            "lib",
+            "WannierNLQGResponses",
+            "src",
+            "Runtime",
+            "Setup",
+            "FourierExecutionPlan.jl",
+        ),
+        String,
+    )
     @test occursin("fourier_task_offset_graph(cfg, spec, union_plan)", execution_source)
 end
 

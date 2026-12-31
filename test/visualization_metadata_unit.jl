@@ -11,7 +11,7 @@ import JSON3
     wait(process)
     @test success(process)
     result = JSON3.read(text)
-    @test result.tests_run == 6 && result.failures == result.errors == 0 && result.passed
+    @test result.tests_run == 4 && result.failures == result.errors == 0 && result.passed
     @test realpath(String(result.source_root)) == realpath(dirname(@__DIR__))
     @test realpath(String(result.python)) == realpath(python)
     if haskey(ENV, "WANNIERNLQG_VALIDATION_NUMPY_BINARY")

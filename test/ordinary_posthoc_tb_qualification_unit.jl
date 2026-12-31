@@ -202,12 +202,15 @@ end
             end
             extension = first(WANNIERIZATION._load_wannierization_extension!())
             mesh = Base.invokelatest(
-                extension.SolverCheckpoint.identity_band_representation,
+                extension.RepresentationPreparation.identity_band_representation,
                 config,
                 fixture.basis,
                 fixture.eig,
             )
-            contract = extension.SolverCheckpoint._no_symmetry_compatibility_contract(mesh, 1.0e-8)
+            contract = extension.RepresentationPreparation._no_symmetry_compatibility_contract(
+                mesh,
+                1.0e-8,
+            )
             @test contract.maximum_required_block_unitarity_residual == 0.0
             @test only(contract.diagnostics).context["physical_representation_status"] == "NOT_RUN"
             @test occursin(
@@ -217,7 +220,10 @@ end
             rep_path = joinpath(directory, "identity-report.h5")
             public_mesh = diagnostic_public_band_representation(mesh)
             public_contract =
-                extension.SolverCheckpoint._no_symmetry_compatibility_contract(public_mesh, 1.0e-8)
+                extension.RepresentationPreparation._no_symmetry_compatibility_contract(
+                    public_mesh,
+                    1.0e-8,
+                )
             # This deliberately non-authenticated identity diagnostic lacks
             # physical sewing. Default authenticated writing must still reject it.
             authenticated_path=joinpath(directory, "identity-auth-required.h5")
@@ -248,8 +254,10 @@ end
             mesh_before = copy(mesh.sewing_matrices)
             perturbed = deepcopy(mesh)
             perturbed.sewing_matrices[1, 1, 1, 1] = 1.1
-            measured =
-                extension.SolverCheckpoint._no_symmetry_compatibility_contract(perturbed, 1.0e-8)
+            measured = extension.RepresentationPreparation._no_symmetry_compatibility_contract(
+                perturbed,
+                1.0e-8,
+            )
             @test measured.maximum_required_block_unitarity_residual ≈ 0.21
             @test mesh.sewing_matrices == mesh_before
             @test measured.assessment_status == contract.assessment_status

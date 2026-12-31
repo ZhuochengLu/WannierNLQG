@@ -14,24 +14,13 @@ files = [
     "WannierCenterGeometry.jl",
     "WannierMeshScreening.jl",
     "WannierNLQGSymmetrizationExt.jl",
-    "components/PersistenceComponent.jl",
-    "components/ProjectionComponent.jl",
-    "components/SewingComponent.jl",
-    "components/ValidationComponent.jl",
-    "components/WorkflowComponent.jl",
     "components/persistence/OperatorPersistence.jl",
     "components/projection/OperatorProjection.jl",
     "components/validation/OperatorWorkflowValidation.jl",
     "components/workflow/OperatorWorkflow.jl",
 ]
 
-component_roots = [
-    "components/ValidationComponent.jl",
-    "components/SewingComponent.jl",
-    "components/ProjectionComponent.jl",
-    "components/PersistenceComponent.jl",
-    "components/WorkflowComponent.jl",
-]
+component_roots = []
 
 integration_api = [
     "qualify_response_symmetry_wannier_frame",

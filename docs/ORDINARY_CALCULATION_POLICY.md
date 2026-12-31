@@ -108,6 +108,3 @@ The repair label must not conceal a new definition. Ambiguous mathematics may
 be investigated in an isolated candidate; it must not silently replace the
 confirmed behavior or production defaults. A user's acceptance of one named
 residual is limited to that use and never rewrites the original failed gate.
-
-The targeted tests and their existing references, gates and call paths are
-listed in [focused regression contracts](FOCUSED_REGRESSION_CONTRACTS.md).

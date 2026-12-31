@@ -40,6 +40,20 @@ def load_response(path: str | Path, label: str) -> ResponseDataset:
     header_lines = [line.strip() for line in lines if line.lstrip().startswith("#")]
     column_headers = [line for line in header_lines if "Efermi" in line and "Omega" in line]
     if len(column_headers) != 1:
+        modern_schema = any(
+            marker in line
+            for line in header_lines
+            for marker in ("schema=", "units=", "quantity=", "mu_eV", "energy_eV")
+        )
+        if modern_schema:
+            raise VisualizationError(
+                "response file does not use the classic '# Efermi Omega <components...>' header "
+                "required by plot_response_integral.jl (SC/IC/SSC/ISC/PDSC/PDIC); this file uses "
+                "a newer response table format (such as SHC/ACSHC, LOR/LT/AHC/OM, BCDC/BCQC, or "
+                "SHG/JC/THG) -- read it with the corresponding WannierNLQG Julia reader "
+                "(e.g. read_spin_hall_result, read_linear_transport_result, "
+                "read_orbital_magnetization_result) or a standard numeric table loader"
+            )
         raise VisualizationError("response file must contain exactly one Efermi/Omega header")
     tokens = column_headers[0].lstrip("#").split()
     if tokens[:2] != ["Efermi", "Omega"] or len(tokens) < 3:

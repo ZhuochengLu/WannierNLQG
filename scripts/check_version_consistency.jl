@@ -5,7 +5,7 @@ using TOML
 using WannierNLQG
 
 const ROOT = normpath(joinpath(@__DIR__, ".."))
-const EXPECTED_VERSION = v"1.2.0"
+const EXPECTED_VERSION = v"1.3.0"
 const GPL2_ONLY_SPDX_IDENTIFIER = "GPL-2.0-only"
 const GPL2_ONLY_LICENSE_SHA256 = "aaf135472f81c5b4a0dca9367e5bb5e9750032b5bebe5442b36e4c0a47430df3"
 const GPL2_ONLY_METADATA_MARKERS = (
@@ -83,6 +83,10 @@ function check_software_project_version(root::AbstractString)
 end
 
 check_software_project_version(ROOT)
+check_software_project_version(joinpath(ROOT, "lib", "WannierNLQGResponses"))
+for package in ("WannierNLQGBase", "WannierNLQGWannier")
+    check_software_project_version(joinpath(ROOT, "lib", package))
+end
 Base.pkgversion(WannierNLQG) == EXPECTED_VERSION ||
     error("loaded package version is not $(EXPECTED_VERSION)")
 
@@ -91,7 +95,7 @@ for relative_path in
     occursin(string(EXPECTED_VERSION), read(joinpath(ROOT, relative_path), String)) ||
         error("current release identity is missing from $(relative_path)")
 end
-occursin("1.2", read(joinpath(ROOT, "docs", "PUBLIC_API.md"), String)) ||
+occursin("1.3", read(joinpath(ROOT, "docs", "PUBLIC_API.md"), String)) ||
     error("current public API documentation is missing from docs/PUBLIC_API.md")
 
 for relative_path in (
@@ -151,31 +155,20 @@ end
 
 # Each mathematical format has its own wire contract; there is no default version.
 const INDEPENDENT_SCHEMA_DECLARATIONS = (
-    ("src/IO/RealSpaceOperatorBundles.jl", "OPERATOR_BUNDLE_SCHEMA_VERSION", "3.0"),
+    (
+        "lib/WannierNLQGBase/src/IO/RealSpaceOperatorBundles.jl",
+        "OPERATOR_BUNDLE_SCHEMA_VERSION",
+        "3.0",
+    ),
     (
         "ext/WannierNLQGSymmetryFoundationExt/BandRepresentationPersistence.jl",
         "BAND_REPRESENTATION_SCHEMA_VERSION",
         "1.0",
     ),
     (
-        "ext/WannierNLQGWannierizationExt/hdf5/FixedSubspace.jl",
+        "ext/WannierNLQGWannierizationExt/hdf5/TerminalSnapshotHelpers.jl",
         "WANNIERIZATION_CHECKPOINT_SCHEMA_VERSION",
         "3.0",
-    ),
-    (
-        "ext/WannierNLQGWannierizationExt/hdf5/FixedSubspace.jl",
-        "WANNIERIZATION_FIXED_SUBSPACE_SCHEMA_VERSION",
-        "2.0",
-    ),
-    (
-        "ext/WannierNLQGWannierizationExt/hdf5/FixedSubspace.jl",
-        "WANNIERIZATION_U_CONVERGENCE_DIAGNOSTICS_SCHEMA_VERSION",
-        "1.1",
-    ),
-    (
-        "ext/WannierNLQGWannierizationExt/star_gauge/FrameContract.jl",
-        "STAR_COVARIANT_PAW_GAUGE_SCHEMA_VERSION",
-        "2.0",
     ),
     (
         "ext/WannierNLQGWannierizationExt/ProjectionRepresentationSearchHDF5.jl",
@@ -208,18 +201,8 @@ const INDEPENDENT_SCHEMA_DECLARATIONS = (
         "2.0",
     ),
     (
-        "ext/WannierNLQGWannierizationExt/SymmetryCompletedQEPAWMatrixElements.jl",
-        "SYMMETRY_COMPLETED_QE_PAW_SCHEMA_VERSION",
-        "2.0",
-    ),
-    (
         "ext/WannierNLQGWannierizationExt/PAWSCDMInitialization.jl",
         "PAW_SCDM_INPUT_SCHEMA_VERSION",
-        "2.0",
-    ),
-    (
-        "ext/WannierNLQGWannierizationExt/PAWBlockPartitionAudit.jl",
-        "PAW_BLOCK_PARTITION_AUDIT_SCHEMA_VERSION",
         "2.0",
     ),
     (
@@ -238,7 +221,7 @@ const INDEPENDENT_SCHEMA_DECLARATIONS = (
         "2.0",
     ),
     (
-        "ext/WannierNLQGOperatorBundleExt/CurrentModelFormat.jl",
+        "lib/WannierNLQGBase/ext/WannierNLQGBaseOperatorBundleExt/CurrentModelFormat.jl",
         "CURRENT_MODEL_FORMAT_VERSION",
         "3.0",
     ),
@@ -294,7 +277,7 @@ const INDEPENDENT_SCHEMA_MARKERS = (
         "RESPONSE_SYMMETRY_ARTIFACT_SCHEMA = \"wanniernlqg.response-symmetry/1.0\"",
     ),
     (
-        "src/Runtime/ResponseSymmetryRuntime.jl",
+        "lib/WannierNLQGResponses/src/Runtime/ResponseSymmetryRuntime.jl",
         r"\"schema\"\s*=>\s*plan\.artifact_schema\s*==\s*NATIVE_RESPONSE_SYMMETRY_SCHEMA\s*\?\s*\"wanniernlqg\.response-symmetry-summary/2\.0\"\s*:\s*\"wanniernlqg\.response-symmetry-summary/1\.0\"",
     ),
     (
@@ -313,11 +296,7 @@ const INDEPENDENT_SCHEMA_MARKERS = (
         "ext/WannierNLQGWannierizationExt/BandRepresentationBuilder.jl",
         "attributes[\"schema_version\"] = \"2.0\"",
     ),
-    (
-        "ext/WannierNLQGWannierizationExt/WannierizationWorkflow.jl",
-        "attributes[\"schema_version\"] = \"2.0\"",
-    ),
-    ("src/Runtime/Execution/KPathDriver.jl", "schema_version = \"2.0\""),
+    ("lib/WannierNLQGResponses/src/Runtime/Execution/KPathDriver.jl", "schema_version = \"2.0\""),
     ("scripts/visualization/model_lattice_probe.jl", "\"schema_version\" => \"1.1\""),
     ("scripts/visualization/common.py", "\"schema_version\": \"1.0\""),
 )
@@ -366,15 +345,17 @@ _schema_metadata_contains(expression, expected) =
     any(node -> node == expected, _schema_metadata_expressions(expression))
 
 function check_current_model_format(root::AbstractString)
-    relative = "ext/WannierNLQGOperatorBundleExt/CurrentModelFormat.jl"
+    relative = "lib/WannierNLQGBase/ext/WannierNLQGBaseOperatorBundleExt/CurrentModelFormat.jl"
     check_schema_constant(root, relative, "CURRENT_MODEL_FORMAT_VERSION", "3.0")
     extension = Meta.parseall(
         read(
             joinpath(
                 root,
+                "lib",
+                "WannierNLQGBase",
                 "ext",
-                "WannierNLQGOperatorBundleExt",
-                "WannierNLQGOperatorBundleExt.jl",
+                "WannierNLQGBaseOperatorBundleExt",
+                "WannierNLQGBaseOperatorBundleExt.jl",
             ),
             String,
         ),
@@ -386,16 +367,7 @@ function check_current_model_format(root::AbstractString)
     current_positions = findall(==(current_include), statements)
     length(current_positions) == 1 ||
         error("current mathematical model implementation include is ambiguous")
-    suffix = statements[only(current_positions):end]
-    suffix == [
-        Expr(:call, :include, name) for name in (
-            "CurrentModelFormat.jl",
-            "RepresentativeOperatorWorkloads.jl",
-            "OperatorBundleExtFirstUsePrecompile.jl",
-        )
-    ] || error(
-        "current mathematical model implementation or its maintained first-use include order differs",
-    )
+    # The schema include has one owner; typed methods follow it in the shared extension.
     source = read(joinpath(root, relative), String)
     writer = _schema_metadata_function(source, :write_real_space_operator_bundle)
     _schema_metadata_contains(writer, :(("schema_version", CURRENT_MODEL_FORMAT_VERSION))) ||

@@ -316,6 +316,25 @@ function _group_law_worst_case_context(
     return context
 end
 
+# Propagate NaN strictly when comparing running maxima so nonfinite residuals cannot be masked.
+@inline _rep_strict_exceeds(candidate::Float64, current::Float64) =
+    isnan(candidate) ? !isnan(current) : (!isnan(current) && candidate > current)
+
+# Return NaN if either residual is NaN, otherwise the larger value.
+@inline _rep_strict_max(a::Float64, b::Float64) = (isnan(a) || isnan(b)) ? NaN : max(a, b)
+
+# Return max_ij |gram[i, j] - delta_ij| without allocating an identity matrix, propagating NaN.
+function _rep_max_abs_diff_identity(gram::AbstractMatrix{ComplexF64})
+    n = size(gram, 1)
+    maximum_value = 0.0
+    @inbounds for j in 1:n, i in 1:n
+        value = abs(gram[i, j] - (i == j ? one(ComplexF64) : zero(ComplexF64)))
+        isnan(value) && return NaN
+        value > maximum_value && (maximum_value = value)
+    end
+    return maximum_value
+end
+
 """
 Measure the native k-action, reciprocal-shift cocycle, required-block
 unitarity, and sewing group law. Stored sewing matrices have target-band rows
@@ -340,6 +359,7 @@ function _validate_band_group_law(
         throw(ArgumentError("NONFINITE_SEWING_BLOCK: required sewing data must be finite"))
     diagnostics = WannierizationDiagnostic[]
     operation_count = length(representation.operations)
+    num_bands = size(representation.energies_ev, 1)
     num_kpoints = size(representation.kpoint_map, 2)
     expected_kpoints = collect(1:num_kpoints)
     for operation_index in 1:operation_count
@@ -354,76 +374,120 @@ function _validate_band_group_law(
                 ),
             )
     end
+    inv_rot_T = [
+        Matrix{Float64}(transpose(inv(operation.rotation_fractional))) for
+        operation in representation.operations
+    ]
+    op_signs = [operation.antiunitary ? -1.0 : 1.0 for operation in representation.operations]
+    op_anti = [operation.antiunitary for operation in representation.operations]
+    op_keys = [_canonical_operation_key(operation) for operation in representation.operations]
+    kpoints = representation.kpoints_fractional
+    kpoint_map = representation.kpoint_map
+    reciprocal_shifts = representation.reciprocal_shifts
+    sewing_matrices = representation.sewing_matrices
+
     maximum_shift_residual = 0.0
-    for source_kpoint in 1:num_kpoints, operation_index in 1:operation_count
-        operation = representation.operations[operation_index]
-        sign = operation.antiunitary ? -1.0 : 1.0
-        target_kpoint = representation.kpoint_map[operation_index, source_kpoint]
-        transformed =
-            sign .* (
-                transpose(inv(operation.rotation_fractional)) *
-                @view(representation.kpoints_fractional[source_kpoint, :])
-            )
-        reconstructed =
-            @view(representation.kpoints_fractional[target_kpoint, :]) .+
-            @view(representation.reciprocal_shifts[:, operation_index, source_kpoint])
-        residual = maximum(abs, transformed - reconstructed)
-        maximum_shift_residual = max(maximum_shift_residual, residual)
-        residual <= tolerance || push!(
-            diagnostics,
-            _representation_diagnostic(
-                :RECIPROCAL_ACTION_INCONSISTENT,
-                :error,
-                "stored k-map/reciprocal shift contradicts the operation action";
-                context = Dict(
-                    "operation" => operation_index,
-                    "operation_key" => _canonical_operation_key(operation),
-                    "source_kpoint" => source_kpoint,
-                    "target_kpoint" => target_kpoint,
-                    "maximum_error" => residual,
-                    "tolerance" => tolerance,
+    @inbounds for source_kpoint in 1:num_kpoints
+        kx = kpoints[source_kpoint, 1]
+        ky = kpoints[source_kpoint, 2]
+        kz = kpoints[source_kpoint, 3]
+        for operation_index in 1:operation_count
+            sign = op_signs[operation_index]
+            M = inv_rot_T[operation_index]
+            target_kpoint = kpoint_map[operation_index, source_kpoint]
+            r1 = abs(
+                sign * (M[1, 1] * kx + M[1, 2] * ky + M[1, 3] * kz) - (
+                    kpoints[target_kpoint, 1] +
+                    reciprocal_shifts[1, operation_index, source_kpoint]
                 ),
-            ),
-        )
+            )
+            r2 = abs(
+                sign * (M[2, 1] * kx + M[2, 2] * ky + M[2, 3] * kz) - (
+                    kpoints[target_kpoint, 2] +
+                    reciprocal_shifts[2, operation_index, source_kpoint]
+                ),
+            )
+            r3 = abs(
+                sign * (M[3, 1] * kx + M[3, 2] * ky + M[3, 3] * kz) - (
+                    kpoints[target_kpoint, 3] +
+                    reciprocal_shifts[3, operation_index, source_kpoint]
+                ),
+            )
+            residual = _rep_strict_max(_rep_strict_max(r1, r2), r3)
+            maximum_shift_residual = _rep_strict_max(maximum_shift_residual, residual)
+            residual <= tolerance || push!(
+                diagnostics,
+                _representation_diagnostic(
+                    :RECIPROCAL_ACTION_INCONSISTENT,
+                    :error,
+                    "stored k-map/reciprocal shift contradicts the operation action";
+                    context = Dict(
+                        "operation" => operation_index,
+                        "operation_key" => op_keys[operation_index],
+                        "source_kpoint" => source_kpoint,
+                        "target_kpoint" => target_kpoint,
+                        "maximum_error" => residual,
+                        "tolerance" => tolerance,
+                    ),
+                ),
+            )
+        end
     end
+
+    mask_indices = [findall(validation_masks[k]) for k in 1:num_kpoints]
+    max_rank = maximum(length, mask_indices; init = 0)
+    is_full_mask = all(idx -> length(idx) == num_bands && idx == 1:num_bands, mask_indices)
+
+    sewing_buf = Matrix{ComplexF64}(undef, max_rank, max_rank)
+    svd_buf = Matrix{ComplexF64}(undef, max_rank, max_rank)
+    gram_buf = Matrix{ComplexF64}(undef, max_rank, max_rank)
+
     maximum_unitarity_residual = 0.0
     maximum_unitarity_context = Dict{String, String}()
     for source_kpoint in 1:num_kpoints, operation_index in 1:operation_count
-        target_kpoint = representation.kpoint_map[operation_index, source_kpoint]
-        source_indices = findall(validation_masks[source_kpoint])
-        target_indices = findall(validation_masks[target_kpoint])
-        if length(source_indices) != length(target_indices)
+        target_kpoint = kpoint_map[operation_index, source_kpoint]
+        source_indices = mask_indices[source_kpoint]
+        target_indices = mask_indices[target_kpoint]
+        n_src = length(source_indices)
+        n_tgt = length(target_indices)
+        if n_src != n_tgt
             maximum_unitarity_residual = Inf
             maximum_unitarity_context = Dict(
                 "operation" => string(operation_index),
                 "source_kpoint" => string(source_kpoint),
                 "target_kpoint" => string(target_kpoint),
-                "source_rank" => string(length(source_indices)),
-                "target_rank" => string(length(target_indices)),
+                "source_rank" => string(n_src),
+                "target_rank" => string(n_tgt),
             )
             break
         end
-        isempty(source_indices) && continue
-        sewing = Matrix(
-            @view representation.sewing_matrices[
-                target_indices,
-                source_indices,
-                operation_index,
-                source_kpoint,
-            ]
-        )
+        n_src == 0 && continue
+        sewing = if is_full_mask
+            @view sewing_matrices[:, :, operation_index, source_kpoint]
+        else
+            sview = @view sewing_buf[1:n_src, 1:n_src]
+            @inbounds for j in 1:n_src
+                sj = source_indices[j]
+                for i in 1:n_src
+                    sview[i, j] =
+                        sewing_matrices[target_indices[i], sj, operation_index, source_kpoint]
+                end
+            end
+            sview
+        end
+        svd_work = @view svd_buf[1:n_src, 1:n_src]
+        copyto!(svd_work, sewing)
         # Rank is a discrete solvability contract, independent of the accuracy
         # tolerance used to report nonunitarity. Match the existing raw-block
         # diagnostics' numerical-rank threshold.
-        singular_values = svdvals(sewing)
+        singular_values = svdvals!(svd_work)
         all(isfinite, singular_values) ||
             throw(ArgumentError("NONFINITE_SEWING_SPECTRUM: singular values must be finite"))
         maximum_singular = maximum(singular_values)
         minimum_singular = minimum(singular_values)
-        rank_threshold = max(size(sewing)...) * eps(Float64) * max(maximum_singular, 1.0)
+        rank_threshold = n_src * eps(Float64) * max(maximum_singular, 1.0)
         numerical_rank = count(>(rank_threshold), singular_values)
-        required_rank = length(source_indices)
-        numerical_rank == required_rank || push!(
+        numerical_rank == n_src || push!(
             diagnostics,
             _representation_diagnostic(
                 :SEWING_BLOCK_RANK_DEFICIENT,
@@ -431,11 +495,10 @@ function _validate_band_group_law(
                 "required sewing block has insufficient numerical rank";
                 context = Dict(
                     "operation" => string(operation_index),
-                    "operation_key" =>
-                        _canonical_operation_key(representation.operations[operation_index]),
+                    "operation_key" => op_keys[operation_index],
                     "source_kpoint" => string(source_kpoint),
                     "target_kpoint" => string(target_kpoint),
-                    "required_rank" => string(required_rank),
+                    "required_rank" => string(n_src),
                     "numerical_rank" => string(numerical_rank),
                     "rank_threshold" => string(rank_threshold),
                     "minimum_singular_value" => string(minimum_singular),
@@ -443,17 +506,17 @@ function _validate_band_group_law(
                 ),
             ),
         )
-        identity_matrix = Matrix{ComplexF64}(I, length(source_indices), length(source_indices))
-        residual = max(
-            maximum(abs, sewing' * sewing - identity_matrix),
-            maximum(abs, sewing * sewing' - identity_matrix),
-        )
-        if residual > maximum_unitarity_residual
+        gram = @view gram_buf[1:n_src, 1:n_src]
+        mul!(gram, sewing', sewing)
+        right_err = _rep_max_abs_diff_identity(gram)
+        mul!(gram, sewing, sewing')
+        left_err = _rep_max_abs_diff_identity(gram)
+        residual = _rep_strict_max(right_err, left_err)
+        if _rep_strict_exceeds(residual, maximum_unitarity_residual)
             maximum_unitarity_residual = residual
             maximum_unitarity_context = Dict(
                 "operation" => string(operation_index),
-                "operation_key" =>
-                    _canonical_operation_key(representation.operations[operation_index]),
+                "operation_key" => op_keys[operation_index],
                 "source_kpoint" => string(source_kpoint),
                 "target_kpoint" => string(target_kpoint),
             )
@@ -474,17 +537,25 @@ function _validate_band_group_law(
             ),
         ),
     )
+
+    left_buf = sewing_buf
+    right_buf = svd_buf
+    prod_buf = gram_buf
+    product_indices = product_table.product_indices
+    translation_differences = product_table.translation_differences
+    spinor_factors = product_table.spinor_factors
+
     maximum_group_residuals = zeros(Float64, 4)
     maximum_context = [Dict{String, String}() for _ in 1:4]
     for source_kpoint in 1:num_kpoints,
         left_index in 1:operation_count,
         right_index in 1:operation_count
 
-        product_index = product_table.product_indices[left_index, right_index]
+        product_index = product_indices[left_index, right_index]
         product_index == 0 && continue
-        intermediate_kpoint = representation.kpoint_map[right_index, source_kpoint]
-        composed_kpoint = representation.kpoint_map[left_index, intermediate_kpoint]
-        product_kpoint = representation.kpoint_map[product_index, source_kpoint]
+        intermediate_kpoint = kpoint_map[right_index, source_kpoint]
+        composed_kpoint = kpoint_map[left_index, intermediate_kpoint]
+        product_kpoint = kpoint_map[product_index, source_kpoint]
         if composed_kpoint != product_kpoint
             push!(
                 diagnostics,
@@ -503,18 +574,31 @@ function _validate_band_group_law(
             )
             continue
         end
-        left_operation = representation.operations[left_index]
-        sign = left_operation.antiunitary ? -1.0 : 1.0
-        left_reciprocal_action = transpose(inv(left_operation.rotation_fractional))
-        shift_residual =
-            @view(representation.reciprocal_shifts[:, left_index, intermediate_kpoint]) .+
-            sign .* (
-                left_reciprocal_action *
-                @view(representation.reciprocal_shifts[:, right_index, source_kpoint])
-            ) .- @view(representation.reciprocal_shifts[:, product_index, source_kpoint])
-        local_shift_residual = maximum(abs, shift_residual)
-        maximum_shift_residual = max(maximum_shift_residual, local_shift_residual)
-        if local_shift_residual > tolerance
+        sign = op_signs[left_index]
+        M = inv_rot_T[left_index]
+        @inbounds begin
+            rs_r1 = reciprocal_shifts[1, right_index, source_kpoint]
+            rs_r2 = reciprocal_shifts[2, right_index, source_kpoint]
+            rs_r3 = reciprocal_shifts[3, right_index, source_kpoint]
+            sr1 = abs(
+                reciprocal_shifts[1, left_index, intermediate_kpoint] +
+                sign * (M[1, 1] * rs_r1 + M[1, 2] * rs_r2 + M[1, 3] * rs_r3) -
+                reciprocal_shifts[1, product_index, source_kpoint],
+            )
+            sr2 = abs(
+                reciprocal_shifts[2, left_index, intermediate_kpoint] +
+                sign * (M[2, 1] * rs_r1 + M[2, 2] * rs_r2 + M[2, 3] * rs_r3) -
+                reciprocal_shifts[2, product_index, source_kpoint],
+            )
+            sr3 = abs(
+                reciprocal_shifts[3, left_index, intermediate_kpoint] +
+                sign * (M[3, 1] * rs_r1 + M[3, 2] * rs_r2 + M[3, 3] * rs_r3) -
+                reciprocal_shifts[3, product_index, source_kpoint],
+            )
+        end
+        local_shift_residual = _rep_strict_max(_rep_strict_max(sr1, sr2), sr3)
+        maximum_shift_residual = _rep_strict_max(maximum_shift_residual, local_shift_residual)
+        if !(local_shift_residual <= tolerance)
             push!(
                 diagnostics,
                 _representation_diagnostic(
@@ -532,49 +616,129 @@ function _validate_band_group_law(
             )
             continue
         end
-        source_indices = findall(validation_masks[source_kpoint])
-        intermediate_indices = findall(validation_masks[intermediate_kpoint])
-        target_indices = findall(validation_masks[product_kpoint])
-        (isempty(source_indices) || isempty(intermediate_indices) || isempty(target_indices)) &&
-            continue
-        left_sewing = Matrix(
-            @view representation.sewing_matrices[
-                target_indices,
-                intermediate_indices,
-                left_index,
-                intermediate_kpoint,
-            ]
-        )
-        right_sewing = Matrix(
-            @view representation.sewing_matrices[
-                intermediate_indices,
-                source_indices,
-                right_index,
-                source_kpoint,
-            ]
-        )
-        left_operation.antiunitary && (right_sewing = conj(right_sewing))
-        product_sewing = Matrix(
-            @view representation.sewing_matrices[
-                target_indices,
-                source_indices,
-                product_index,
-                source_kpoint,
-            ]
-        )
-        lattice_translation =
-            @view product_table.translation_differences[:, left_index, right_index]
-        product_k = @view representation.kpoints_fractional[product_kpoint, :]
-        phase = cis(-2.0 * pi * dot(product_k, lattice_translation))
-        factor = product_table.spinor_factors[left_index, right_index] * phase
-        residual_matrix = left_sewing * right_sewing - factor .* product_sewing
-        local_group_residual = maximum(abs, residual_matrix)
-        combination = _group_law_combination_index(
-            left_operation.antiunitary,
-            representation.operations[right_index].antiunitary,
-        )
-        if local_group_residual > maximum_group_residuals[combination]
+        source_indices = mask_indices[source_kpoint]
+        intermediate_indices = mask_indices[intermediate_kpoint]
+        target_indices = mask_indices[product_kpoint]
+        ns = length(source_indices)
+        nm = length(intermediate_indices)
+        nt = length(target_indices)
+        (ns == 0 || nm == 0 || nt == 0) && continue
+
+        left_anti = op_anti[left_index]
+        @inbounds begin
+            td1 = translation_differences[1, left_index, right_index]
+            td2 = translation_differences[2, left_index, right_index]
+            td3 = translation_differences[3, left_index, right_index]
+            phase = cis(
+                -2.0 *
+                pi *
+                (
+                    kpoints[product_kpoint, 1] * td1 +
+                    kpoints[product_kpoint, 2] * td2 +
+                    kpoints[product_kpoint, 3] * td3
+                ),
+            )
+            factor = spinor_factors[left_index, right_index] * phase
+        end
+
+        local_group_residual = 0.0
+        if is_full_mask
+            L_view = @view sewing_matrices[:, :, left_index, intermediate_kpoint]
+            R_raw = @view sewing_matrices[:, :, right_index, source_kpoint]
+            P_view = @view sewing_matrices[:, :, product_index, source_kpoint]
+            if left_anti
+                @inbounds for j in 1:num_bands, i in 1:num_bands
+                    right_buf[i, j] = conj(R_raw[i, j])
+                end
+                mul!(prod_buf, L_view, right_buf)
+            else
+                mul!(prod_buf, L_view, R_raw)
+            end
+            @inbounds for j in 1:num_bands, i in 1:num_bands
+                val = abs(prod_buf[i, j] - factor * P_view[i, j])
+                if isnan(val)
+                    local_group_residual = NaN
+                    break
+                end
+                val > local_group_residual && (local_group_residual = val)
+            end
+        else
+            L_sub = @view left_buf[1:nt, 1:nm]
+            R_sub = @view right_buf[1:nm, 1:ns]
+            C_sub = @view prod_buf[1:nt, 1:ns]
+            @inbounds for j in 1:nm
+                mj = intermediate_indices[j]
+                for i in 1:nt
+                    L_sub[i, j] =
+                        sewing_matrices[target_indices[i], mj, left_index, intermediate_kpoint]
+                end
+            end
+            if left_anti
+                @inbounds for j in 1:ns
+                    sj = source_indices[j]
+                    for i in 1:nm
+                        R_sub[i, j] = conj(
+                            sewing_matrices[
+                                intermediate_indices[i],
+                                sj,
+                                right_index,
+                                source_kpoint,
+                            ],
+                        )
+                    end
+                end
+            else
+                @inbounds for j in 1:ns
+                    sj = source_indices[j]
+                    for i in 1:nm
+                        R_sub[i, j] =
+                            sewing_matrices[intermediate_indices[i], sj, right_index, source_kpoint]
+                    end
+                end
+            end
+            mul!(C_sub, L_sub, R_sub)
+            @inbounds for j in 1:ns
+                sj = source_indices[j]
+                for i in 1:nt
+                    val = abs(
+                        C_sub[i, j] -
+                        factor *
+                        sewing_matrices[target_indices[i], sj, product_index, source_kpoint],
+                    )
+                    if isnan(val)
+                        local_group_residual = NaN
+                        break
+                    end
+                    val > local_group_residual && (local_group_residual = val)
+                end
+                isnan(local_group_residual) && break
+            end
+        end
+
+        combination = _group_law_combination_index(left_anti, op_anti[right_index])
+        if _rep_strict_exceeds(local_group_residual, maximum_group_residuals[combination])
             maximum_group_residuals[combination] = local_group_residual
+            left_sewing = Matrix(
+                @view sewing_matrices[
+                    target_indices,
+                    intermediate_indices,
+                    left_index,
+                    intermediate_kpoint,
+                ]
+            )
+            right_sewing = Matrix(
+                @view sewing_matrices[
+                    intermediate_indices,
+                    source_indices,
+                    right_index,
+                    source_kpoint,
+                ]
+            )
+            left_anti && (right_sewing = conj(right_sewing))
+            product_sewing = Matrix(
+                @view sewing_matrices[target_indices, source_indices, product_index, source_kpoint]
+            )
+            residual_matrix = left_sewing * right_sewing - factor .* product_sewing
             maximum_context[combination] = _group_law_worst_case_context(
                 representation,
                 product_table,

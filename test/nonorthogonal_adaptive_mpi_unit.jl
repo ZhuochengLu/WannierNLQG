@@ -69,6 +69,10 @@ end
                 ranks,
             )
             @test occursin("NONORTHOGONAL_ADAPTIVE_MPI_PROBE_PASS", log)
+            if ranks >= 2
+                @test occursin("EXTERNAL_MPI_OWNERSHIP_PROBE_PASS", log)
+                @test occursin("MPI_ROOT_IO_FAILURE_SYNC_PASS", log)
+            end
             records[ranks] = JSON3.read(read(joinpath(output, "numerical.json"), String))
             @test length(records[ranks]) == 21
             for rank in 0:(ranks - 1)

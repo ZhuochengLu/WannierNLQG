@@ -102,19 +102,8 @@ import WannierNLQG.WannierProjection:
     WannierProjectionBasis, WannierProjectionBlock, projection_orbital_values
 import WannierNLQG.Wannierization:
     AbstractAuthoritativeHamiltonian,
-    AbstractDiscreteHamiltonianCorrection,
-    AbstractPAWBlockPartitionPolicy,
-    AdaptiveEvidencePAWBlockPartition,
     AugmentationAwareSewing,
-    ClosureDrivenBandBuffer,
-    ControlledHamiltonianSymmetryThresholds,
-    FarBandCovarianceCorrection,
-    FixedGapPAWBlockPartition,
-    HamiltonianWeightedPAWBlockPartition,
     NativeDFTHamiltonian,
-    NoDiscreteHamiltonianCorrection,
-    PAWBlockPartitionAuditConfig,
-    PAWBlockPartitionAuditResult,
     PAWGaugeThresholds,
     PAWSCDMInputArtifact,
     QEPAWArrayParityMetrics,
@@ -122,10 +111,6 @@ import WannierNLQG.Wannierization:
     QEPAWParityThresholds,
     QEPAWSPNResult,
     RepresentationProductTable,
-    StarCovariantPAWGauge,
-    SymmetrizedDFTHamiltonian,
-    SymmetryCovariantWavefunctionPreparationConfig,
-    SymmetryCovariantWavefunctionPreparationResult,
     TargetSubspaceQualificationContract,
     VASPPAWArrayParityMetrics,
     VASPPAWMatrixElementResult,
@@ -157,10 +142,8 @@ import ..WannierizationInternalSupport:
     band_frame_contract_summary,
     band_sewing_backend_key,
     build_augmentation_aware_band_representation,
-    discrete_hamiltonian_correction_key,
     hungarian_maximum_assignment,
     is_symmetrized_authority,
-    paw_block_partition_policy_key,
     projection_basis_definition,
     read_string_dictionary,
     write_band_frame_contract_attributes!,
@@ -193,8 +176,7 @@ import ..RepresentationPreparation:
     read_qe_xml,
     read_vasp_paw_system,
     validate_band_group_law,
-    validate_band_representation_compatibility,
-    validate_symmetry_covariant_wavefunction_preparation_config
+    validate_band_representation_compatibility
 
 include("../VASPPawMatrixElements.jl")
 include("../VASPPawSpinMatrixElements.jl")
@@ -203,20 +185,13 @@ include("../OperatorPublicationReuse.jl")
 include("../WannierUIUGeneration.jl")
 include("../QEPAWSpinMatrixElements.jl")
 include("../AugmentationAwareBandSewing.jl")
-include("../star_gauge/PreparationExecution.jl")
-include("../star_gauge/FrameContract.jl")
-include("../star_gauge/StarTransport.jl")
-include("../star_gauge/PartitionReynolds.jl")
-include("../star_gauge/Persistence.jl")
-include("../star_gauge/ConstructionWorkflow.jl")
-include("../star_gauge/StarPreparationKernel.jl")
+include("../AugmentationAwareBandSewingMetrics.jl")
+include("../AugmentationAwareBandSewingGroupLaw.jl")
+include("../AugmentationAwareBandSewingDriver.jl")
 include("../PAWSCDMInitialization.jl")
-include("../PAWBlockPartitionAudit.jl")
-include("../SymmetryCompletedQEPAWMatrixElements.jl")
 include("../GaugeProvenanceContracts.jl")
 
 # Stable, non-private names form the only cross-component PAW surface.
-const StarCovariantPAWPayload = _StarCovariantPAWPayload
 const generation_band_gauge_contract = _generation_band_gauge_contract
 const generate_vasp_paw_matrix_elements_impl = _generate_vasp_paw_matrix_elements
 const native_hamiltonian_gauge_covariance_residual = _native_hamiltonian_gauge_covariance_residual
@@ -225,15 +200,10 @@ const with_operator_publication_receipt = _with_operator_publication_receipt
 const with_spn_provenance_reuse = _with_spn_provenance_reuse
 const read_and_validate_spn_provenance = _read_and_validate_spn_provenance
 const read_augmentation_aware_native_source = _read_augmentation_aware_native_source
-const read_star_covariant_paw_gauge_hdf5 = _read_star_covariant_paw_gauge_hdf5
 const transform_generation_link = _transform_generation_link
 const transform_generation_single = _transform_generation_single
 const star_authoritative_hamiltonian_metadata = _star_authoritative_hamiltonian_metadata
 const star_authoritative_hamiltonian_definition = _star_authoritative_hamiltonian_definition
-const star_hamiltonian_correction_definition = _star_hamiltonian_correction_definition
-const star_rotate_parent_amn = _star_rotate_parent_amn
-const star_rotate_parent_mmn = _star_rotate_parent_mmn
-const star_transform_sewing_gauge = _star_transform_sewing_gauge
 const uiu_atomic_json = _uiu_atomic_json
 const uiu_center_neighbor_block = _uiu_center_neighbor_block
 const uiu_kpoint_fractional = _uiu_kpoint_fractional
@@ -244,7 +214,6 @@ const validate_generation_output_paths = _validate_generation_output_paths
 const validate_operator_target_contract_files = _validate_operator_target_contract_files
 const validate_operator_target_contract_config = _validate_operator_target_contract_config
 const validate_operator_target_contract_frame = _validate_operator_target_contract_frame
-const validate_star_gauge_source_identity = _validate_star_gauge_source_identity
 const validate_generation_spn_provenance = _validate_generation_spn_provenance
 
 const with_generation_gauge_reuse = _with_generation_gauge_reuse
@@ -267,12 +236,10 @@ const PAW_MATRIX_ELEMENTS_INTEGRATION_API = (
     :generation_gauge_source,
     :QE_PAW_SPN_SCHEMA,
     :QE_PAW_SPN_SCHEMA_VERSION,
-    :STAR_COVARIANT_PAW_GAUGE_SCHEMA,
     :TARGET_LEAKAGE_WEIGHT_FORMULA_DEFINITION,
     :TARGET_LEAKAGE_WEIGHT_SEMANTICS,
     :WANNIER_UIU_GENERATION_SCHEMA,
     :WANNIER_UIU_GENERATION_SCHEMA_VERSION,
-    :StarCovariantPAWPayload,
     :generation_band_gauge_contract,
     :generate_vasp_paw_matrix_elements_impl,
     :native_hamiltonian_gauge_covariance_residual,
@@ -281,15 +248,10 @@ const PAW_MATRIX_ELEMENTS_INTEGRATION_API = (
     :with_spn_provenance_reuse,
     :read_and_validate_spn_provenance,
     :read_augmentation_aware_native_source,
-    :read_star_covariant_paw_gauge_hdf5,
     :transform_generation_link,
     :transform_generation_single,
     :star_authoritative_hamiltonian_metadata,
     :star_authoritative_hamiltonian_definition,
-    :star_hamiltonian_correction_definition,
-    :star_rotate_parent_amn,
-    :star_rotate_parent_mmn,
-    :star_transform_sewing_gauge,
     :uiu_atomic_json,
     :uiu_center_neighbor_block,
     :uiu_kpoint_fractional,
@@ -300,17 +262,13 @@ const PAW_MATRIX_ELEMENTS_INTEGRATION_API = (
     :validate_operator_target_contract_files,
     :validate_operator_target_contract_config,
     :validate_operator_target_contract_frame,
-    :validate_star_gauge_source_identity,
     :validate_generation_spn_provenance,
-    :audit_paw_block_partitions,
     :generate_qe_paw_matrix_elements,
     :generate_qe_paw_spn,
-    :generate_symmetry_completed_qe_paw_matrix_elements,
     :generate_vasp_paw_matrix_elements,
     :generate_vasp_paw_spn,
     :generate_wannier_uiu,
     :prepare_paw_scdm_input_artifact,
-    :prepare_symmetry_covariant_wavefunctions,
     :read_paw_scdm_input_artifact,
     :read_qe_paw_spn_provenance,
     :read_vasp_paw_spn_provenance,

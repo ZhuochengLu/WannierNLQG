@@ -1,29 +1,3 @@
-# Identify the supported nonmagnetic grey-group inventory without magnetic classification.
-function _is_nonmagnetic_grey_group(operations::Vector{SymmetryOperation}; tolerance::Float64)
-    unitary_indices = findall(operation -> !operation.antiunitary, operations)
-    antiunitary_indices = findall(operation -> operation.antiunitary, operations)
-    isempty(antiunitary_indices) && return true
-    length(unitary_indices) == length(antiunitary_indices) || return false
-    for unitary_index in unitary_indices
-        unitary = operations[unitary_index]
-        matches = count(antiunitary_indices) do antiunitary_index
-            antiunitary = operations[antiunitary_index]
-            unitary.rotation_fractional == antiunitary.rotation_fractional &&
-                maximum(
-                    abs,
-                    _periodic_translation_residual(
-                        unitary.translation_fractional,
-                        antiunitary.translation_fractional,
-                    ),
-                ) <= tolerance &&
-                maximum(abs, unitary.rotation_cartesian - antiunitary.rotation_cartesian) <=
-                tolerance
-        end
-        matches == 1 || return false
-    end
-    return true
-end
-
 # Match the target operation inventory by canonical operation identity, not index.
 function _validate_target_operation_inventory(
     representation::BandRepresentation,
@@ -95,51 +69,133 @@ function _validate_target_group_law(
     operation_mapping, diagnostics =
         _validate_target_operation_inventory(representation, plan, tolerance)
     isempty(diagnostics) || return (zeros(Float64, 4), diagnostics, empty_group_law_worst_cases())
+    num_wannier = size(plan.representation_matrices, 1)
+    operation_count = length(representation.operations)
+    num_kpoints = size(representation.kpoint_map, 2)
+    kpoints = representation.kpoints_fractional
+    kpoint_map = representation.kpoint_map
+    rep_mats = plan.representation_matrices
+    wshifts = plan.wannier_shifts
+    op_anti = [op.antiunitary for op in representation.operations]
+
+    # Precompute center phase factors cis(-2pi * k_target . T_g,w) once per (w, op, target_k).
+    target_phases = Array{ComplexF64, 3}(undef, num_wannier, operation_count, num_kpoints)
+    @inbounds for tk in 1:num_kpoints
+        kx = kpoints[tk, 1]
+        ky = kpoints[tk, 2]
+        kz = kpoints[tk, 3]
+        for op_idx in 1:operation_count
+            mapped = operation_mapping[op_idx]
+            for w in 1:num_wannier
+                s1 = wshifts[1, w, mapped]
+                s2 = wshifts[2, w, mapped]
+                s3 = wshifts[3, w, mapped]
+                target_phases[w, op_idx, tk] = cis(-2.0 * pi * (kx * s1 + ky * s2 + kz * s3))
+            end
+        end
+    end
+
+    left_buf = Matrix{ComplexF64}(undef, num_wannier, num_wannier)
+    right_buf = Matrix{ComplexF64}(undef, num_wannier, num_wannier)
+    prod_buf = Matrix{ComplexF64}(undef, num_wannier, num_wannier)
+    product_indices = product_table.product_indices
+    translation_differences = product_table.translation_differences
+    spinor_factors = product_table.spinor_factors
+
     maximum_residuals = zeros(Float64, 4)
     maximum_context = [Dict{String, String}() for _ in 1:4]
-    for source_kpoint in axes(representation.kpoint_map, 2),
-        left_index in eachindex(representation.operations),
-        right_index in eachindex(representation.operations)
+    for source_kpoint in 1:num_kpoints,
+        left_index in 1:operation_count,
+        right_index in 1:operation_count
 
-        product_index = product_table.product_indices[left_index, right_index]
+        product_index = product_indices[left_index, right_index]
         product_index == 0 && continue
-        intermediate_kpoint = representation.kpoint_map[right_index, source_kpoint]
-        product_kpoint = representation.kpoint_map[product_index, source_kpoint]
-        left_target = target_representation(
-            plan,
-            representation,
-            left_index,
-            intermediate_kpoint,
-            operation_mapping[left_index],
-        )
-        right_target = target_representation(
-            plan,
-            representation,
-            right_index,
-            source_kpoint,
-            operation_mapping[right_index],
-        )
-        representation.operations[left_index].antiunitary && (right_target = conj(right_target))
-        product_target = target_representation(
-            plan,
-            representation,
-            product_index,
-            source_kpoint,
-            operation_mapping[product_index],
-        )
-        lattice_translation =
-            @view product_table.translation_differences[:, left_index, right_index]
-        product_k = @view representation.kpoints_fractional[product_kpoint, :]
-        phase = cis(-2.0 * pi * dot(product_k, lattice_translation))
-        factor = product_table.spinor_factors[left_index, right_index] * phase
-        residual_matrix = left_target * right_target - factor .* product_target
-        residual = maximum(abs, residual_matrix)
-        combination = _group_law_combination_index(
-            representation.operations[left_index].antiunitary,
-            representation.operations[right_index].antiunitary,
-        )
-        if residual > maximum_residuals[combination]
+        intermediate_kpoint = kpoint_map[right_index, source_kpoint]
+        left_target_kpoint = kpoint_map[left_index, intermediate_kpoint]
+        product_kpoint = kpoint_map[product_index, source_kpoint]
+        mapped_left = operation_mapping[left_index]
+        mapped_right = operation_mapping[right_index]
+        mapped_product = operation_mapping[product_index]
+        left_anti = op_anti[left_index]
+
+        @inbounds begin
+            for col in 1:num_wannier
+                pl = target_phases[col, left_index, left_target_kpoint]
+                for row in 1:num_wannier
+                    left_buf[row, col] = rep_mats[row, col, mapped_left] * pl
+                end
+            end
+            if left_anti
+                for col in 1:num_wannier
+                    pr = target_phases[col, right_index, intermediate_kpoint]
+                    for row in 1:num_wannier
+                        right_buf[row, col] = conj(rep_mats[row, col, mapped_right] * pr)
+                    end
+                end
+            else
+                for col in 1:num_wannier
+                    pr = target_phases[col, right_index, intermediate_kpoint]
+                    for row in 1:num_wannier
+                        right_buf[row, col] = rep_mats[row, col, mapped_right] * pr
+                    end
+                end
+            end
+        end
+        mul!(prod_buf, left_buf, right_buf)
+        @inbounds begin
+            td1 = translation_differences[1, left_index, right_index]
+            td2 = translation_differences[2, left_index, right_index]
+            td3 = translation_differences[3, left_index, right_index]
+            phase = cis(
+                -2.0 *
+                pi *
+                (
+                    kpoints[product_kpoint, 1] * td1 +
+                    kpoints[product_kpoint, 2] * td2 +
+                    kpoints[product_kpoint, 3] * td3
+                ),
+            )
+            factor = spinor_factors[left_index, right_index] * phase
+            residual = 0.0
+            for col in 1:num_wannier
+                pp = factor * target_phases[col, product_index, product_kpoint]
+                for row in 1:num_wannier
+                    val = abs(prod_buf[row, col] - rep_mats[row, col, mapped_product] * pp)
+                    if isnan(val)
+                        residual = NaN
+                        break
+                    end
+                    val > residual && (residual = val)
+                end
+                isnan(residual) && break
+            end
+        end
+        combination = _group_law_combination_index(left_anti, op_anti[right_index])
+        if _rep_strict_exceeds(residual, maximum_residuals[combination])
             maximum_residuals[combination] = residual
+            left_target = target_representation(
+                plan,
+                representation,
+                left_index,
+                intermediate_kpoint,
+                mapped_left,
+            )
+            right_target = target_representation(
+                plan,
+                representation,
+                right_index,
+                source_kpoint,
+                mapped_right,
+            )
+            left_anti && (right_target = conj(right_target))
+            product_target = target_representation(
+                plan,
+                representation,
+                product_index,
+                source_kpoint,
+                mapped_product,
+            )
+            residual_matrix = left_target * right_target - factor .* product_target
             maximum_context[combination] = _group_law_worst_case_context(
                 representation,
                 product_table,
@@ -386,32 +442,53 @@ function _validate_corepresentation_masks(
     tolerance::Float64,
 )
     diagnostics = WannierizationDiagnostic[]
+    num_bands = size(representation.energies_ev, 1)
+    mask_indices = [findall(masks[k]) for k in eachindex(masks)]
+    max_rank = maximum(length, mask_indices; init = 0)
+    is_full_mask = all(idx -> length(idx) == num_bands && idx == 1:num_bands, mask_indices)
+    sewing_buf = Matrix{ComplexF64}(undef, max_rank, max_rank)
+    gram_buf = Matrix{ComplexF64}(undef, max_rank, max_rank)
+    sewing_matrices = representation.sewing_matrices
+    kpoint_map = representation.kpoint_map
+
     maximum_residual = 0.0
     maximum_context = Dict{String, String}()
     for source_kpoint in eachindex(masks), operation_index in eachindex(representation.operations)
-        target_kpoint = representation.kpoint_map[operation_index, source_kpoint]
-        source_indices = findall(masks[source_kpoint])
-        target_indices = findall(masks[target_kpoint])
-        if length(source_indices) != length(target_indices)
+        target_kpoint = kpoint_map[operation_index, source_kpoint]
+        source_indices = mask_indices[source_kpoint]
+        target_indices = mask_indices[target_kpoint]
+        n_src = length(source_indices)
+        n_tgt = length(target_indices)
+        if n_src != n_tgt
             residual = Inf
-        elseif isempty(source_indices)
+        elseif n_src == 0
             residual = 0.0
         else
-            sewing = Matrix(
-                @view representation.sewing_matrices[
-                    target_indices,
-                    source_indices,
-                    operation_index,
-                    source_kpoint,
-                ]
-            )
-            identity_matrix = Matrix{ComplexF64}(I, length(source_indices), length(source_indices))
-            residual = max(
-                maximum(abs, sewing' * sewing - identity_matrix),
-                maximum(abs, sewing * sewing' - identity_matrix),
-            )
+            sewing = if is_full_mask
+                @view sewing_matrices[:, :, operation_index, source_kpoint]
+            else
+                sview = @view sewing_buf[1:n_src, 1:n_src]
+                @inbounds for j in 1:n_src
+                    sj = source_indices[j]
+                    for i in 1:n_src
+                        sview[i, j] = sewing_matrices[
+                            target_indices[i],
+                            sj,
+                            operation_index,
+                            source_kpoint,
+                        ]
+                    end
+                end
+                sview
+            end
+            gram = @view gram_buf[1:n_src, 1:n_src]
+            mul!(gram, sewing', sewing)
+            right_err = _rep_max_abs_diff_identity(gram)
+            mul!(gram, sewing, sewing')
+            left_err = _rep_max_abs_diff_identity(gram)
+            residual = _rep_strict_max(right_err, left_err)
         end
-        if residual > maximum_residual
+        if _rep_strict_exceeds(residual, maximum_residual)
             maximum_residual = residual
             maximum_context = Dict(
                 "mask" => name,
@@ -419,8 +496,8 @@ function _validate_corepresentation_masks(
                 "antiunitary" => representation.operations[operation_index].antiunitary,
                 "source_kpoint" => source_kpoint,
                 "target_kpoint" => target_kpoint,
-                "source_rank" => length(source_indices),
-                "target_rank" => length(target_indices),
+                "source_rank" => n_src,
+                "target_rank" => n_tgt,
             )
         end
     end

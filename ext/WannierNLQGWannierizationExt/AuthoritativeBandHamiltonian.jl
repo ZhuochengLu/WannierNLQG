@@ -89,43 +89,6 @@ function _diagonal_band_hamiltonian(energies_ev::AbstractMatrix{<:Real})
     return matrices
 end
 
-"""Validate the actual Reynolds-projected Hamiltonian audit without diagnostic fingerprints."""
-function _validate_reynolds_hamiltonian_audit(payload, audit)
-    energies = audit.symmetrized_energies_ev
-    rotations = audit.native_to_symmetrized_rotations
-    representatives = audit.representative_symmetrized_hamiltonians_ev
-    num_bands, num_kpoints = size(energies)
-    size(rotations) == (num_bands, num_bands, num_kpoints) || throw(
-        ArgumentError(
-            "HAMILTONIAN_REFERENCE_MISMATCH: native-to-symmetrized rotation dimensions differ",
-        ),
-    )
-    size(representatives) == (num_bands, num_bands, length(payload.star_representatives)) || throw(
-        ArgumentError("HAMILTONIAN_REFERENCE_MISMATCH: Reynolds representative inventory differs"),
-    )
-    all(isfinite, rotations) && all(isfinite, representatives) ||
-        throw(ArgumentError("HAMILTONIAN_REFERENCE_MISMATCH: Reynolds audit contains NaN or Inf"))
-    maximum_residual = 0.0
-    for (star_index, representative) in enumerate(payload.star_representatives)
-        matrix = Matrix{ComplexF64}(@view representatives[:, :, star_index])
-        hermiticity = norm(matrix - matrix')
-        hermiticity <= 1.0e-10 || throw(
-            ArgumentError(
-                "HAMILTONIAN_REFERENCE_MISMATCH: Reynolds representative $(representative) Hermiticity residual $(hermiticity) exceeds 1e-10 eV",
-            ),
-        )
-        values = sort!(real.(eigvals(Hermitian(matrix))))
-        expected = sort!(collect(@view energies[:, representative]))
-        maximum_residual = max(maximum_residual, maximum(abs, values - expected; init = 0.0))
-    end
-    maximum_residual <= 1.0e-10 || throw(
-        ArgumentError(
-            "HAMILTONIAN_REFERENCE_MISMATCH: Reynolds representative eigenspectrum residual $(maximum_residual) exceeds 1e-10 eV",
-        ),
-    )
-    return nothing
-end
-
 """Construct native authority from the exact EIG payload used by the solver."""
 function _native_authoritative_band_hamiltonian(
     eig::WannierEIG;
@@ -214,110 +177,6 @@ function _native_completed_authoritative_band_hamiltonian(
     )
 end
 
-"""
-Load the actual Reynolds-projected eigenpairs from a qualified star-gauge
-artifact. Metadata labels alone are never accepted as Hamiltonian data.
-"""
-function _bind_authority_band_frame!(input_definitions::AbstractDict, restored)
-    restored.band_frame_contract === nothing && throw(
-        ArgumentError(
-            "LEGACY_BAND_FRAME_CONTRACT_NOT_RECORDED: symmetrized authority requires a schema-1.11 frame contract",
-        ),
-    )
-    frame_contract = something(restored.band_frame_contract)
-    frame_contract.legacy && throw(ArgumentError("BAND_FRAME_COMPLETE_DATA_REQUIRED"))
-    input_definitions["BAND_FRAME_TRANSFORM"] = frame_contract.transform_definition
-    input_definitions["BAND_FRAME_CONTRACT"] = frame_contract.contract_definition
-    return frame_contract
-end
-
-"""Load the value-bound Reynolds-projected target-frame Hamiltonian authority."""
-function _symmetrized_authoritative_band_hamiltonian(
-    source::AbstractWavefunctionSource,
-    gauge_hdf5::AbstractString,
-    requested_authority::SymmetrizedDFTHamiltonian;
-    construction_policy::Symbol = :standard,
-)
-    # The old persistent cache had only source digests, not complete input
-    # definitions. Recompute from the actual gauge rather than adopt it.
-    return _build_symmetrized_authoritative_band_hamiltonian(
-        source,
-        gauge_hdf5,
-        requested_authority;
-        construction_policy,
-    )
-end
-
-"""Build and strictly verify the compact Hamiltonian authority from its gauge artifact."""
-function _build_symmetrized_authoritative_band_hamiltonian(
-    source::AbstractWavefunctionSource,
-    gauge_hdf5::AbstractString,
-    requested_authority::SymmetrizedDFTHamiltonian;
-    construction_policy::Symbol = :standard,
-)
-    path = abspath(gauge_hdf5)
-    restored = read_generation_gauge(path; construction_policy, source)
-    payload = restored.payload
-    authority = get(payload.source_metadata, "authoritative_hamiltonian", "")
-    authority == authoritative_hamiltonian_key(requested_authority) || throw(
-        ArgumentError(
-            "HAMILTONIAN_REFERENCE_MISMATCH: gauge artifact authority $(authority) differs from requested symmetrized authority",
-        ),
-    )
-    audit = payload.symmetrized_hamiltonian_audit
-    audit === nothing && throw(
-        ArgumentError(
-            "SYMMETRIZED_HAMILTONIAN_DATA_REQUIRED: gauge artifact has no Reynolds-projected audit payload",
-        ),
-    )
-    audit_value = something(audit)
-    energies = reduce(hcat, point.energies_ev for point in payload.native.kpoints)
-    size(energies) == size(audit_value.symmetrized_energies_ev) ||
-        throw(ArgumentError("HAMILTONIAN_REFERENCE_MISMATCH: symmetrized energy dimensions differ"))
-    maximum(abs, energies - audit_value.symmetrized_energies_ev; init = 0.0) <= 1.0e-10 || throw(
-        ArgumentError(
-            "HAMILTONIAN_REFERENCE_MISMATCH: completed eigenvalues differ from Reynolds-projected Hamiltonian eigenvalues",
-        ),
-    )
-    _validate_reynolds_hamiltonian_audit(payload, audit_value)
-    # The checked completed eigen-gauge has diagonal H. The actual frame
-    # and Hamiltonian values, rather than a file digest, bind its consumers.
-    matrices = _diagonal_band_hamiltonian(energies)
-    input_definitions = Dict{String, String}()
-    frame_contract = _bind_authority_band_frame!(input_definitions, restored)
-    definition = _authoritative_band_hamiltonian_definition(matrices, authority, input_definitions)
-    return AuthoritativeBandHamiltonian(
-        matrices,
-        authority,
-        definition,
-        input_definitions,
-        AUTHORITATIVE_BAND_HAMILTONIAN_ALGORITHM_VERSION,
-        frame_contract.gauge_definition,
-        true,
-    )
-end
-
-"""Resolve the symmetrized Hamiltonian authority from a workflow configuration."""
-function _symmetrized_authoritative_band_hamiltonian(config::WannierizationConfig)
-    config.input.wavefunction_gauge_hdf5 === nothing && throw(
-        ArgumentError(
-            "SYMMETRIZED_HAMILTONIAN_ARTIFACT_REQUIRED: wavefunction_gauge_hdf5 is missing",
-        ),
-    )
-    config.input.source === nothing && throw(
-        ArgumentError("SYMMETRIZED_HAMILTONIAN_SOURCE_REQUIRED: native source replay is missing"),
-    )
-    authority = config.input.authoritative_hamiltonian
-    authority isa SymmetrizedDFTHamiltonian ||
-        throw(ArgumentError("symmetrized Hamiltonian backend was not requested"))
-    return _symmetrized_authoritative_band_hamiltonian(
-        something(config.input.source),
-        something(config.input.wavefunction_gauge_hdf5),
-        authority;
-        construction_policy = config.input.construction_policy,
-    )
-end
-
 """Select and construct the configured native or symmetrized Hamiltonian authority."""
 function authoritative_band_hamiltonian(config::WannierizationConfig, eig::WannierEIG)
     if config.input.authoritative_hamiltonian isa NativeDFTHamiltonian
@@ -340,8 +199,6 @@ function authoritative_band_hamiltonian(config::WannierizationConfig, eig::Wanni
             eig_file,
             construction_policy = config.input.construction_policy,
         )
-    elseif config.input.authoritative_hamiltonian isa SymmetrizedDFTHamiltonian
-        return _symmetrized_authoritative_band_hamiltonian(config)
     end
     throw(ArgumentError("unsupported authoritative Hamiltonian backend"))
 end

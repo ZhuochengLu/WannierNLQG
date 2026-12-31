@@ -177,7 +177,7 @@ function probe_wannierization_concurrent_first_call()
             extension, _ = WannierNLQG.Wannierization._load_wannierization_extension!()
             resolver = Base.invokelatest(getproperty, extension, :resolve_wannierization_entrypoint)
             implementations[index] =
-                Base.invokelatest(resolver, :write_wannierization_u_convergence_diagnostics_hdf5)
+                Base.invokelatest(resolver, :adopt_wannierization_checkpoint_hdf5)
         end
     end
     all(implementation -> implementation === first(implementations), implementations) ||
@@ -190,8 +190,8 @@ function probe_wannierization_concurrent_first_call()
     extension, activated = WannierNLQG.Wannierization._load_wannierization_extension!()
     activated && error("warm Wannierization load reported first activation")
     resolver = Base.invokelatest(getproperty, extension, :resolve_wannierization_entrypoint)
-    Base.invokelatest(resolver, :write_wannierization_u_convergence_diagnostics_hdf5) ===
-    first(implementations) || error("warm Wannierization entry changed")
+    Base.invokelatest(resolver, :adopt_wannierization_checkpoint_hdf5) === first(implementations) ||
+        error("warm Wannierization entry changed")
     Set(Base.loaded_modules_array()) == modules_before ||
         error("warm Wannierization call loaded additional modules")
     return nothing
@@ -316,17 +316,17 @@ end
 
 function probe_wannierization_function_entry()
     assert_cold_parent()
+    asset =
+        joinpath(@__DIR__, "fixtures", "nohash_checkpoint_workload", "synthetic.wannierization.h5")
     mktempdir() do directory
         for index in 1:2
-            filename = joinpath(directory, "empty-u-$(index).h5")
-            WannierNLQG.Wannierization.write_wannierization_u_convergence_diagnostics_hdf5(
-                filename,
-                NamedTuple[],
-                Array{ComplexF64, 3}[],
-                [1],
+            receipt = joinpath(directory, "receipt-$(index).commit.toml")
+            result = WannierNLQG.Wannierization.adopt_wannierization_checkpoint_hdf5(
+                asset;
+                receipt_path = receipt,
             )
-            isfile(filename) && filesize(filename) > 0 ||
-                error("Wannierization facade did not write diagnostics")
+            isfile(receipt) && filesize(receipt) > 0 && all(isfinite, result.v_matrix) ||
+                error("Wannierization facade did not adopt checkpoint")
         end
     end
     return nothing
@@ -380,11 +380,11 @@ elseif mode == "operator_trigger_order"
     order = Symbol.(split(ARGS[2], ','))
     Set(order) == Set((:HDF5, :JSON3)) || error("invalid operator trigger order")
     import_shared_trigger(first(order))
-    Base.get_extension(WannierNLQG, :WannierNLQGOperatorBundleExt) === nothing ||
-        error("one trigger activated the two-trigger operator extension")
+    Base.get_extension(WannierNLQG.WannierNLQGBase, :WannierNLQGBaseOperatorBundleExt) ===
+    nothing || error("one trigger activated the two-trigger operator extension")
     import_shared_trigger(last(order))
-    Base.get_extension(WannierNLQG, :WannierNLQGOperatorBundleExt) === nothing &&
-        error("both operator triggers did not activate the extension")
+    Base.get_extension(WannierNLQG.WannierNLQGBase, :WannierNLQGBaseOperatorBundleExt) ===
+    nothing && error("both operator triggers did not activate the extension")
     dependency_loaded(:Spglib) && error("operator activation loaded Spglib")
     dependency_loaded(:EzXML) && error("operator activation loaded EzXML")
 elseif mode == "shared_two_triggers"

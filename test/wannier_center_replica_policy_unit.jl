@@ -4,6 +4,13 @@ using Test
 const WCRP_CORE = WannierNLQG.Core
 const WCRP_SYM = WannierNLQG.Symmetrization
 
+if !isdefined(@__MODULE__, :symmetrization_extension)
+    function symmetrization_extension()
+        extension, _ = WannierNLQG.Symmetrization._load_symmetrization_extension!()
+        return extension
+    end
+end
+
 # Build a scalar two-center projection basis for affine branch tests.
 function two_center_projection_basis()
     positions = [0.25 0.75; 0.0 0.0; 0.0 0.0]

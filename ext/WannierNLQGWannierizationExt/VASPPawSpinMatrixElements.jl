@@ -142,7 +142,7 @@ function _write_vasp_paw_spn_provenance(
         result.spn.num_kpts,
     )
     return atomic_hdf5_write(filename) do temporary
-        HDF5.h5open(temporary, "w") do handle
+        HDF5.h5open(temporary, "w"; libver_bounds = (v"1.8", :latest)) do handle
             attributes = HDF5.attributes(handle)
             attributes["schema"] = VASP_PAW_SPN_SCHEMA
             attributes["schema_version"] = VASP_PAW_SPN_SCHEMA_VERSION
@@ -395,10 +395,16 @@ function read_vasp_paw_spn_provenance(filename::AbstractString; verify_spn::Bool
                 outer_mask = BitMatrix(Bool.(read(handle["qualification_scope/outer_mask"]))),
                 frozen_mask = BitMatrix(Bool.(read(handle["qualification_scope/frozen_mask"]))),
                 outer_mask_definition = String(
-                    read(HDF5.attributes(handle["qualification_scope"])["outer_mask_definition"]),
+                    _read_vasp_spn_attribute(
+                        HDF5.attributes(handle["qualification_scope"]),
+                        "outer_mask_definition",
+                    ),
                 ),
                 frozen_mask_definition = String(
-                    read(HDF5.attributes(handle["qualification_scope"])["frozen_mask_definition"]),
+                    _read_vasp_spn_attribute(
+                        HDF5.attributes(handle["qualification_scope"]),
+                        "frozen_mask_definition",
+                    ),
                 ),
             ) : nothing,
             spinor = Bool(read(attributes["spinor"])),

@@ -1915,7 +1915,7 @@ function _write_vasp_paw_provenance(
 )
     HDF5.enable_complex_support()
     return atomic_hdf5_write(filename) do temporary
-        HDF5.h5open(temporary, "w") do handle
+        HDF5.h5open(temporary, "w"; libver_bounds = (v"1.8", :latest)) do handle
             attributes = HDF5.attributes(handle)
             attributes["schema"] = VASP_PAW_MATRIX_ELEMENT_SCHEMA
             attributes["schema_version"] = VASP_PAW_MATRIX_ELEMENT_SCHEMA_VERSION
@@ -2099,6 +2099,7 @@ function _generate_vasp_paw_matrix_elements(
     qualification_scope::Union{Nothing, BandRepresentationQualificationScope} = nothing,
     qualification_metadata::Dict{String, String} = Dict{String, String}(),
     qualification_input_definitions::Dict{String, String} = Dict{String, String}(),
+    pdwf_scope_builder::Union{Nothing, Function} = nothing,
 )
     source.potcar_file === nothing && throw(
         ArgumentError("VASP_PAW_DATA_REQUIRED: VASPWavefunctionSource.potcar_file is required"),
@@ -2155,22 +2156,8 @@ function _generate_vasp_paw_matrix_elements(
     projectors = _paw_projectors(native, paw)
     bands = native_point_metadata(native, 1).num_bands
     kpoints = length(native.kpoints)
-    effective_scope = if qualification_scope === nothing
-        BandRepresentationQualificationScope(
-            trues(bands, kpoints),
-            falses(bands, kpoints);
-            content_authentication = false,
-        )
-    else
-        qualification_scope
-    end
-    _validate_vasp_paw_qualification_scope(effective_scope, bands, kpoints, basis.num_wannier)
     all(!isempty(key) && !isempty(value) for (key, value) in qualification_input_definitions) ||
         throw(ArgumentError("VASP_PAW_TARGET_SCOPE_DEFINITION_MISSING"))
-    parent_norm, target_norm =
-        _paw_generalized_norm_scopes(native, paw, projectors, (nothing, effective_scope.outer_mask))
-    parent_generalized_norm_maximum, parent_generalized_norm_worst = parent_norm
-    generalized_norm_maximum, generalized_norm_worst = target_norm
     mmn, mmn_component_norms = _paw_generate_mmn(native, paw, projectors, topology)
     amn_q0_metric = _paw_integrated_q0_metric(paw)
     amn, amn_component_norms, trial_normalization = _paw_generate_amn(
@@ -2188,6 +2175,24 @@ function _generate_vasp_paw_matrix_elements(
     )
     amn_component_norms["q0_metric_tabulated_vs_integrated_max_absolute"] =
         maximum(abs, amn_q0_metric .- paw.q0_augmentation)
+    effective_scope = if pdwf_scope_builder !== nothing
+        built_scope, built_metadata = pdwf_scope_builder(amn.data)
+        qualification_metadata = built_metadata
+        built_scope
+    elseif qualification_scope === nothing
+        BandRepresentationQualificationScope(
+            trues(bands, kpoints),
+            falses(bands, kpoints);
+            content_authentication = false,
+        )
+    else
+        qualification_scope
+    end
+    _validate_vasp_paw_qualification_scope(effective_scope, bands, kpoints, basis.num_wannier)
+    parent_norm, target_norm =
+        _paw_generalized_norm_scopes(native, paw, projectors, (nothing, effective_scope.outer_mask))
+    parent_generalized_norm_maximum, parent_generalized_norm_worst = parent_norm
+    generalized_norm_maximum, generalized_norm_worst = target_norm
     kpoints_fractional = reduce(
         vcat,
         (

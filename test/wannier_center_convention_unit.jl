@@ -272,8 +272,17 @@ end
 
     @test workspace_i.scratch.hamiltonian_wannier ≈ oracle.hamiltonian atol = 2.0e-14
     @test workspace_i.scratch.hamiltonian.gradient_wannier ≈ oracle.gradient atol = 2.0e-14
-    @test workspace_i.scratch.hamiltonian.hessian_wannier ≈ pack_pair_channels(oracle.hessian) atol =
-        2.0e-14
+    @test size(workspace_i.scratch.hamiltonian.hessian_wannier, 3) == 3
+    for (ch, (a, b)) in enumerate(((1, 1), (1, 2), (2, 2)))
+        @test workspace_i.scratch.hamiltonian.hessian_wannier[:, :, ch] ≈ oracle.hessian[:, :, a, b] atol =
+            2.0e-14
+    end
+    for a in 1:2, b in 1:2
+        @test workspace_i.data.hamiltonian.second_derivatives[:, :, a, b] ≈
+              workspace_i.data.spectrum.eigenvectors' *
+              oracle.hessian[:, :, a, b] *
+              workspace_i.data.spectrum.eigenvectors atol = 2.0e-14
+    end
     @test workspace_i.scratch.position.wannier_gauge ≈ oracle.position atol = 2.0e-14
     @test workspace_i.scratch.position.gradient_wannier ≈
           pack_pair_channels(oracle.position_gradient) atol = 2.0e-14

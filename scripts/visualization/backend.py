@@ -23,6 +23,7 @@ from .common import (
     relative_l2,
     save_figure_atomic,
     seal_plot_sidecar,
+    validate_formats,
 )
 from .kslice_parser import (
     cartesian_projection_grid,
@@ -33,6 +34,13 @@ from .kslice_parser import (
 )
 from .response_parser import load_response, select_part, validate_response_comparison
 from .style import apply_margins, apply_style, resolve_style, style_axes, tex_text
+
+
+def _requires_strict_pdf_lock(config: dict[str, Any]) -> bool:
+    output = config.get("output", {})
+    raw_formats = output.get("formats", ["pdf", "png"]) if isinstance(output, dict) else ["pdf", "png"]
+    resolved = validate_formats(raw_formats)
+    return "pdf" in resolved
 
 
 def _load_renderer() -> None:
@@ -328,8 +336,9 @@ def render_band_config(config: dict[str, Any], entry_script: str | Path, validat
     style = resolve_style(config.get("style"))
     if validate_only:
         return []
+    strict_pdf_lock = _requires_strict_pdf_lock(config)
     _load_renderer()
-    apply_style(style)
+    apply_style(style, strict_pdf_lock=strict_pdf_lock)
     figure = _band_figure([reference] + models, config, style)
     output = config.get("output", {})
     stem = Path(output["stem"]).resolve()
@@ -749,8 +758,9 @@ def render_response_config(config: dict[str, Any], entry_script: str | Path, val
     config["effective_panel_labels"] = panel_labels
     if validate_only:
         return []
+    strict_pdf_lock = _requires_strict_pdf_lock(config)
     _load_renderer()
-    apply_style(style)
+    apply_style(style, strict_pdf_lock=strict_pdf_lock)
     output = config.get("output", {})
     base_stem = Path(output["stem"]).resolve()
     formats = output.get("formats", ["pdf", "png"])
@@ -1209,8 +1219,9 @@ def render_kslice_config(config: dict[str, Any], entry_script: str | Path, valid
     ]
     if validate_only:
         return []
+    strict_pdf_lock = _requires_strict_pdf_lock(config)
     _load_renderer()
-    apply_style(style)
+    apply_style(style, strict_pdf_lock=strict_pdf_lock)
     requested_columns = int(config.get("panel_columns", 3))
     if requested_columns <= 0:
         raise VisualizationError("K-slice panel_columns must be positive")

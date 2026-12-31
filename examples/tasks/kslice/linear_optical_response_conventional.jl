@@ -37,7 +37,7 @@ function build_config(;
                     fermi_energy = 0.13,
                     temperature = 300.0,
                     relaxation = SeparateRelaxation(gamma_intra_ev = 0.04, gamma_inter_ev = 0.05),
-                    photon_energies = [0.0, 0.2, 0.43],
+                    photon_energies = [0.43],
                 ),
                 observable = KSliceSelection(
                     component = TensorComponent(1, 2),

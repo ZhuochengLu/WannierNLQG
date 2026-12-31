@@ -19,9 +19,3 @@ Dependencies: LinearAlgebra, FFTW.
 Portable contributor rank selection and source inventory; no internal runtime guardian or recovery commands
 
 Dependencies: Python standard library.
-
-## fixture-privacy-transport
-
-Explicit privacy-only transport of synthetic reference containers; no numerical or qualification reinterpretation
-
-Dependencies: .

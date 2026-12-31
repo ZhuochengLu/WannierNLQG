@@ -1,6 +1,6 @@
 # Native finite-model inputs
 
-WannierNLQG 1.2 supports orthogonal point-orbital finite models and explicitly declared fixed orthonormal analytic bases. The localized nonorthogonal contract is described separately below; no Python object bridge is provided.
+WannierNLQG 1.3.0 supports orthogonal point-orbital finite models and explicitly declared fixed orthonormal analytic bases. The localized nonorthogonal contract is described separately below; no Python object bridge is provided.
 
 Find [input conventions](#entry-points-and-conventions), [finite-q support](#photon-drag-finite-q-contract), [sampling](#periodic-and-bounded-sampling), [examples](#runnable-examples), and [affine regions](#two-dimensional-parallelogram-region).
 
@@ -56,7 +56,7 @@ A successful analytic response run writes `native_derivatives.tsv` at its run ro
 
 The local representation maps orbital j into i only when the transformed center matches i plus a lattice vector. Cell shifts determine the Convention-II sewing phases. Representations must close up to allowed scalar projective phases; Hamiltonian derivatives and the axial, time-odd spin transformation are checked. Covariance or grid-closure failures reject reduction, even for diagnostic models.
 
-Supported quantities and methods match the legacy q=0 charge/spin shift and injection registry. Periodic Integral runs can reduce the grid. K-slice retains its full grid and provides symmetry interpretation. Nonperiodic KRegion, finite-q and other response families do not gain symmetry reduction. A native artifact never certifies real-material completeness or production eligibility.
+Supported quantities and methods follow the active response-symmetry catalog (66 of 67 registered task combinations, excluding `Band_Structure`; see [RESPONSE_KMESH_SYMMETRY.md](RESPONSE_KMESH_SYMMETRY.md)). Periodic Integral runs can reduce the grid. K-slice retains its full grid and provides symmetry interpretation. Nonperiodic `KRegion` does not gain IBZ reduction. A native artifact never certifies real-material completeness or production eligibility.
 
 ## Periodic and bounded sampling
 

@@ -1,11 +1,75 @@
 # Actual native-source assembly evidence only. This does not add qualification
 # metadata back to the three-file mathematical payload or reseal any digest.
+# Additive reconstruction evidence validator (retained for operator task selection tests).
+function _test_validate_streamed_neighbor_evidence(qualification, entries)
+    records = get(qualification, "operators", Dict{String, Any}())
+    marked = any(record -> haskey(record, "source_neighbor_order_contract"), values(records))
+    shared = get(qualification, "source_neighbor_order_contract", nothing)
+    !marked && shared === nothing && return nothing
+    fail(detail) = throw(ArgumentError("OPERATOR_NEIGHBOR_ORDER_CONTRACT_MISMATCH: $(detail)"))
+    marked && shared isa AbstractDict || fail("shared map and operator evidence required together")
+    algorithm = "source-to-internal-per-k-both-indices-v1"
+    get(shared, "algorithm", nothing) == algorithm || fail("unsupported algorithm")
+    get(shared, "axis_order", nothing) == "source_neighbor,kpoint;column_major" || fail("map axes")
+    count = get(shared, "num_neighbors", nothing)
+    nk = get(shared, "num_kpoints", nothing)
+    count isa Integer && !(count isa Bool) && count > 0 || fail("neighbor count")
+    nk isa Integer && !(nk isa Bool) && nk > 0 || fail("kpoint count")
+    flat = get(shared, "source_to_internal", nothing)
+    flat isa AbstractVector && length(flat) == count * nk || fail("map dimensions")
+    all(v -> v isa Integer && !(v isa Bool), flat) || fail("map integer entries")
+    inverse = reshape(collect(flat), count, nk)
+    for k in 1:nk
+        sort(inverse[:, k]) == collect(1:count) || fail("map is not a permutation")
+    end
+    definition = string(count, ",", nk, ";", join(flat, ","))
+    get(shared, "source_to_internal_definition", nothing) == definition ||
+        fail("full map definition")
+    for (name, record) in pairs(records)
+        haskey(record, "source_neighbor_order_contract") || continue
+        evidence = record["source_neighbor_order_contract"]
+        evidence isa AbstractDict || fail("operator evidence must be a dictionary")
+        get(evidence, "algorithm", nothing) == algorithm || fail("operator algorithm")
+        get(evidence, "source_to_internal_definition", nothing) == definition ||
+            fail("operator map reference")
+        get(evidence, "operator_kind", nothing) == String(name) || fail("operator differs")
+        get(evidence, "status", nothing) == "REBUILT_SOURCE_TO_INTERNAL" || fail("status")
+        binding_fields =
+            get(record, "content_authentication", "") == "NOT_PERFORMED" ?
+            ("source_input_definitions", "operator_target_contract_definition") :
+            (
+                "source_artifact_sha256",
+                "source_input_sha256",
+                "operator_target_contract_sha256",
+                "delivery_payload_sha256",
+            )
+        for field in binding_fields
+            haskey(evidence, field) && haskey(record, field) && evidence[field] == record[field] ||
+                fail("$(field) binding")
+        end
+        selected =
+            filter(entry -> OTS_C.real_space_operator_name(entry.kind) == String(name), entries)
+        isempty(selected) && fail("operator has no components")
+        get(evidence, "delivery_component_reference", nothing) ==
+        join(getfield.(selected, :component_reference), ",") ||
+            fail("operator component references differ")
+    end
+    return nothing
+end
+
+function _test_streamed_neighbor_order_status(qualification, entries, kind)
+    _test_validate_streamed_neighbor_evidence(qualification, entries)
+    records = get(qualification, "operators", Dict{String, Any}())
+    record = get(records, OTS_C.real_space_operator_name(kind), Dict{String, Any}())
+    return haskey(record, "source_neighbor_order_contract") ? "REBUILT_SOURCE_TO_INTERNAL" :
+           "LEGACY_UNVERIFIED"
+end
+
 function neighbor_order_marker_tests(fixture, directory)
-    extension = first(OTS_IO._load_operator_bundle_extension!())
     loaded = OTS_IO.read_real_space_operator_bundle(fixture.output)
     qualification = fixture.provenance["operator_qualification"]
     entries = loaded.manifest.entries
-    validate(q) = Base.invokelatest(extension._validate_streamed_neighbor_evidence, q, entries)
+    validate(q) = _test_validate_streamed_neighbor_evidence(q, entries)
     @test validate(qualification) === nothing
     shared = qualification["source_neighbor_order_contract"]
     n, nk = Int(shared["num_neighbors"]), Int(shared["num_kpoints"])
@@ -25,12 +89,8 @@ function neighbor_order_marker_tests(fixture, directory)
         for field in ("source_input_definitions", "operator_target_contract_definition")
             @test evidence[field] == record[field]
         end
-        @test Base.invokelatest(
-            extension._streamed_neighbor_order_status,
-            qualification,
-            entries,
-            kind,
-        ) == "REBUILT_SOURCE_TO_INTERNAL"
+        @test _test_streamed_neighbor_order_status(qualification, entries, kind) ==
+              "REBUILT_SOURCE_TO_INTERNAL"
     end
     name = OTS_C.real_space_operator_name(first(affected))
     cases = (
@@ -74,8 +134,7 @@ function neighbor_order_marker_tests(fixture, directory)
     end
     @test validate(absent) === nothing
     for kind in affected
-        @test Base.invokelatest(extension._streamed_neighbor_order_status, absent, entries, kind) ==
-              "LEGACY_UNVERIFIED"
+        @test _test_streamed_neighbor_order_status(absent, entries, kind) == "LEGACY_UNVERIFIED"
     end
     # Missing old metadata never upgrades a source or licenses a changed array.
     return nothing

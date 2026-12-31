@@ -198,23 +198,6 @@ function diagnose_wannier_gauge_chain(
         throw(ArgumentError("KPOINT_IDENTITY_MISMATCH: MP grids differ"))
     maximum(abs, chk.kpt_red - representation.kpoints_fractional; init = 0.0) <= 1.0e-10 ||
         throw(ArgumentError("KPOINT_IDENTITY_MISMATCH: ordered k points differ"))
-    definition = something(sawf.restart_state).input_definition
-    definition === nothing && throw(
-        ArgumentError(
-            "INPUT_DEFINITION_REQUIRED: gauge-chain diagnosis cannot adopt a legacy digest-only source association",
-        ),
-    )
-    # Preparation declares the requested constraints; the solver resolves the
-    # identity-group fast path only after loading the representation. Reproduce
-    # that one derived execution flag on this privately loaded object. All
-    # matrices and all other conventions still undergo the complete comparison.
-    if get(representation.conventions, "effective_wannierization_mode", "") == "symmetry_adapted" &&
-       get(representation.conventions, "symmetry_constraints_applied", "") == "true" &&
-       get(sawf.input_summary, "symmetry_constraints_applied", "") == "false" &&
-       WannierNLQG.SymmetryFoundation.is_identity_group_representation(representation)
-        representation.conventions["symmetry_constraints_applied"] = "false"
-    end
-    validate_restart_scientific_inputs(definition, representation, mmn)
     # Reuse the sealed solver stencil: rebuilding here changes the discretized
     # objective and may incorrectly reapply a strict quality gate after solving.
     saved_stencil = something(sawf.restart_state).stencil

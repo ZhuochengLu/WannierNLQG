@@ -502,13 +502,13 @@ if BAND_STRUCTURE_TEST_MODE in ("full-shard", "mpi-only")
                 result.outputs[1],
                 corrupt,
             )
-            @test_throws ProcessFailedException Main.BandStructurePlot.main([
+            @test Main.BandStructurePlot.main([
                 "--config",
                 corrupt_config,
                 "--validate-only",
                 "--python",
                 python,
-            ],)
+            ],) != 0
 
             valid_band_table = read(result.outputs[1], String)
             nonfinite_table = replace(
@@ -523,13 +523,13 @@ if BAND_STRUCTURE_TEST_MODE in ("full-shard", "mpi-only")
                 nonfinite,
                 result.outputs[2],
             )
-            @test_throws ProcessFailedException Main.BandStructurePlot.main([
+            @test Main.BandStructurePlot.main([
                 "--config",
                 nonfinite_config,
                 "--validate-only",
                 "--python",
                 python,
-            ],)
+            ],) != 0
         end
     end
 end

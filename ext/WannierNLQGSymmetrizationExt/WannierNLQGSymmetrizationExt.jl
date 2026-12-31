@@ -124,11 +124,15 @@ import WannierNLQG.IO: OperatorBundleIndexEntry, OperatorBundleManifest
 import WannierNLQG.WannierProjection: WannierProjectionBlock
 
 include("ResponseQualificationKernels.jl")
-include("components/ValidationComponent.jl")
-include("components/SewingComponent.jl")
-include("components/ProjectionComponent.jl")
-include("components/PersistenceComponent.jl")
-include("components/WorkflowComponent.jl")
+include("MagneticMomentReaders.jl")
+include("components/validation/OperatorWorkflowValidation.jl")
+include("WannierCenterGeometry.jl")
+include("WannierMeshScreening.jl")
+include("components/projection/OperatorProjection.jl")
+include("ResponseSymmetryArtifactWriter.jl")
+include("ResponseSymmetryQualification.jl")
+include("components/persistence/OperatorPersistence.jl")
+include("components/workflow/OperatorWorkflow.jl")
 
 export screen_wannier_mesh, symmetrize_wannier_operators
 export write_response_symmetry_artifact, qualify_response_symmetry_wannier_frame

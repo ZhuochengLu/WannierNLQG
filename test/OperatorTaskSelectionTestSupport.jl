@@ -145,7 +145,10 @@ function ots_fixture(directory; nonzero_neighbors = false, neighbor_permutation 
         target_config = fixture.config,
     )
     mmn = inputs.target_mmn
-    native = parent.PAWMatrixElements._read_augmentation_aware_native_source(inputs.links.source)
+    native = Base.invokelatest(
+        parent.PAWMatrixElements._read_augmentation_aware_native_source,
+        inputs.links.source,
+    )
     center = reshape(_profile_plane_wave_packet(1).center, 3, 1)
     fixture = standard_export_fixture(;
         mmn_override = mmn,
@@ -155,7 +158,8 @@ function ots_fixture(directory; nonzero_neighbors = false, neighbor_permutation 
     r = fixture.result
     # This is an algebraically specified accepted-frame fixture, not a solver run.
     # Its specified native frame contains the frozen first band; export measures its isometry.
-    eligible = parent.WannierizationInternalSupport.updated_wannierization_result(
+    eligible = Base.invokelatest(
+        parent.WannierizationInternalSupport.updated_wannierization_result,
         r;
         input_summary = merge(r.input_summary, Dict("hard_gate_frozen" => "0.0")),
     )

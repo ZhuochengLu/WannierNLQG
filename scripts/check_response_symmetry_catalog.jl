@@ -13,7 +13,7 @@ const EXPECTED_RESPONSE_SYMMETRY_CATALOG = (
     operation_digest_contract = "wanniernlqg.magnetic-point-group-operations/1.0",
     symbol_convention = "wanniernlqg.spglib-canonical/1.0",
     generation_contract = "wanniernlqg.spglib-magnetic-point-group-catalog/1.0",
-    generator_sha256 = "1bcb544b6293beb8cd3c44f0b8e88bb9ef6c78f7f4102e9de518df46ee7361cd",
+    generator_sha256 = "eb59c4a6f1fc9f9a997cfb1b1ba8194f6c20bc23b6174ba852b75413f6f1c1c4",
     canonicalization_sha256 = "4570b2df131e7983d6c44a78e825edafd26d4298d1ac42b150cf5fd839d1a336",
     specification_sha256 = "01bd5b3882d0cf965c8000563208206c238a723288bc1591d9874af9eead62a4",
     spglib_jl_tree = "8f1b4a9e4d3d4ce9670c09355ce402ec5418b8e6",
@@ -52,10 +52,22 @@ end
 """Fail if the active clean-room input closure mentions a forbidden external source path."""
 function _catalog_check_input_closure()
     generator_path = joinpath(ROOT, "scripts", "generate_response_symmetry_catalog.jl")
-    generated_path =
-        joinpath(ROOT, "src", "SymmetryFoundation", "GeneratedMagneticPointGroupCatalog.jl")
-    runtime_catalog_path =
-        joinpath(ROOT, "src", "SymmetryFoundation", "ResponseSymmetryGroupReporting.jl")
+    generated_path = joinpath(
+        ROOT,
+        "lib",
+        "WannierNLQGBase",
+        "src",
+        "SymmetryFoundation",
+        "GeneratedMagneticPointGroupCatalog.jl",
+    )
+    runtime_catalog_path = joinpath(
+        ROOT,
+        "lib",
+        "WannierNLQGBase",
+        "src",
+        "SymmetryFoundation",
+        "ResponseSymmetryGroupReporting.jl",
+    )
     generator = read(generator_path, String)
     for forbidden in (
         "Downloads.",
@@ -181,6 +193,8 @@ function _catalog_check_receipt(expected)
         generator = joinpath(ROOT, "scripts", "generate_response_symmetry_catalog.jl"),
         canonicalization = joinpath(
             ROOT,
+            "lib",
+            "WannierNLQGBase",
             "src",
             "SymmetryFoundation",
             "MagneticPointGroupCanonicalization.jl",
@@ -188,6 +202,8 @@ function _catalog_check_receipt(expected)
         specification = joinpath(ROOT, "docs", "MAGNETIC_POINT_GROUP_CONVENTION.md"),
         generated = joinpath(
             ROOT,
+            "lib",
+            "WannierNLQGBase",
             "src",
             "SymmetryFoundation",
             "GeneratedMagneticPointGroupCatalog.jl",

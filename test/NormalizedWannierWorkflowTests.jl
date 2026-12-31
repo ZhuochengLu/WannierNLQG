@@ -79,55 +79,16 @@ include(
                 @test actual.input_summary["disentanglement_convergence"] == "SKIPPED_ZERO_STEPS"
                 @test actual.input_summary["localization_convergence"] == "SKIPPED_ZERO_STEPS"
             end
+            @test actual.input_summary["engine"] == "fast_wannier_engine_v1"
+            @test actual.input_summary["restart_eligible"] == "false"
+            restored =
+                w.read_wannierization_checkpoint_hdf5(input.config.checkpoint.checkpoint_hdf5)
+            @test isequal(restored.v_matrix, actual.v_matrix)
             @test !isfile(inputs.solve.input.win_file)
             results[(z, u)] = actual
         end
-        # A partial U run and continuation must reproduce one uninterrupted run,
-        # including the accumulated accepted counters (not just the final frames).
-        split_doc = deepcopy(base)
-        split_doc["solver"] =
-            Dict("initialization"=>"amn", "dis_num_iter"=>2, "num_iter"=>1, "conv_window"=>0)
-        split_doc["output"] = Dict(
-            "model_file"=>"split.h5",
-            "checkpoint_hdf5"=>"split.wannierization.h5",
-            "num_print_cycles"=>0,
-            "num_dump_cycles"=>1,
-        )
-        partial = r.run_task_input(
-            r.resolve_workflow_input(split_doc; base_dir = dir);
-            record_directory = joinpath(dir, "split_records"),
-        )
-        @test partial.status ∉ (w.INVALID_INPUT, w.IO_FAILURE, w.LOCALIZATION_FAILED)
-        @test partial.restart_state !== nothing
-        @test partial.restart_state.optimizer_state.z_steps == 2
-        @test partial.restart_state.optimizer_state.u_steps == 1
-        continued_doc = deepcopy(split_doc)
-        continued_doc["solver"]["initialization"] = "restart"
-        continued_doc["solver"]["num_iter"] = 2
-        continued_doc["checkpoint"] = Dict("restart_hdf5"=>"split.wannierization.h5")
-        continued_doc["output"]["model_file"] = "continued.h5"
-        continued_doc["output"]["checkpoint_hdf5"] = "continued.wannierization.h5"
-        continued_doc["output"]["num_dump_cycles"] = 0
-        continued = r.run_task_input(
-            r.resolve_workflow_input(continued_doc; base_dir = dir);
-            record_directory = joinpath(dir, "continued_records"),
-        )
-        @test continued.status == results[(2, 2)].status
-        @test isequal(continued.v_matrix, results[(2, 2)].v_matrix)
-        @test isequal(
-            continued.wannier_centers_cartesian,
-            results[(2, 2)].wannier_centers_cartesian,
-        )
-        @test isequal(continued.spreads_angstrom2, results[(2, 2)].spreads_angstrom2)
-        @test continued.restart_state.optimizer_state.z_steps == 2
-        @test continued.restart_state.optimizer_state.u_steps == 2
-        @test length(continued.history) == length(results[(2, 2)].history)
-        @test continued.restart_state.optimizer_state.disentanglement_objective_history ==
-              results[(2, 2)].restart_state.optimizer_state.disentanglement_objective_history
-        @test continued.restart_state.optimizer_state.localization_objective_history ==
-              results[(2, 2)].restart_state.optimizer_state.localization_objective_history
-        # Export-only continuation must retain the accepted trajectory. Changing
-        # stopping controls is allowed; changing physical inputs is not.
+        # Mid-iteration restart continuation and MPI Wannierization are explicitly retired
+        # in the promoted WannierNLQGWannier engine; terminal HDF5 snapshots are inspect/export only.
         resumed_doc = deepcopy(base)
         resumed_doc["solver"] = Dict(
             "initialization"=>"restart",
@@ -144,28 +105,40 @@ include(
             "num_dump_cycles"=>0,
         )
         resumed_input = r.resolve_workflow_input(resumed_doc; base_dir = dir)
-        resumed =
+        restart_err = try
             r.run_task_input(resumed_input; record_directory = joinpath(dir, "resume_records"))
-        @test resumed.status ∉ (w.INVALID_INPUT, w.IO_FAILURE, w.LOCALIZATION_FAILED)
-        @test isequal(resumed.v_matrix, results[(2, 2)].v_matrix)
-        @test length(resumed.history) == length(results[(2, 2)].history)
-        @test resumed.restart_state !== nothing
-        if resumed.restart_state !== nothing
-            @test resumed.restart_state.optimizer_state.z_steps ==
-                  results[(2, 2)].restart_state.optimizer_state.z_steps
-            @test resumed.restart_state.optimizer_state.u_steps ==
-                  results[(2, 2)].restart_state.optimizer_state.u_steps
+            nothing
+        catch e
+            e
         end
-        @test isfile(joinpath(dir, "export.wannierization.h5"))
-        invalid = deepcopy(resumed_doc)
-        invalid["structure"]["lattice_angstrom"][1][1] = 2.0
-        invalid["output"]["model_file"] = "rejected.h5"
-        invalid["output"]["checkpoint_hdf5"] = "rejected.wannierization.h5"
-        rejected = r.run_task_input(
-            r.resolve_workflow_input(invalid; base_dir = dir);
-            record_directory = joinpath(dir, "rejected_records"),
+        @test restart_err isa ArgumentError
+        @test occursin("WANNIERIZATION_RESTART_RETIRED", sprint(showerror, restart_err))
+        @test !isfile(joinpath(dir, "export.wannierization.h5"))
+        mpi_cfg = w._replace_wannierization_config(
+            r.resolve_workflow_input(
+                merge(
+                    deepcopy(base),
+                    Dict(
+                        "solver"=>Dict("initialization"=>"amn", "dis_num_iter"=>1, "num_iter"=>1),
+                        "output"=>Dict(
+                            "model_file"=>"mpi_rejected.h5",
+                            "checkpoint_hdf5"=>"mpi_rejected.wannierization.h5",
+                        ),
+                    ),
+                );
+                base_dir = dir,
+            ).config;
+            solver = (; parallel = :mpi),
         )
-        @test rejected.status == w.INVALID_INPUT
+        mpi_err = try
+            w.construct_wannier_functions(mpi_cfg)
+            nothing
+        catch e
+            e
+        end
+        @test mpi_err isa ArgumentError
+        @test occursin("WANNIERIZATION_MPI_UNSUPPORTED", sprint(showerror, mpi_err))
+        @test !isfile(joinpath(dir, "mpi_rejected.wannierization.h5"))
         for change in (
             Dict("schema_version"=>1),
             Dict("solver"=>Dict("max_iterations"=>10)),

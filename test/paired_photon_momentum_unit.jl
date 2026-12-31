@@ -270,6 +270,8 @@ ExampleSupport.with_synthetic_operator_bundle() do
                     WannierNLQG.IO.sha256_file(
                         joinpath(
                             dirname(@__DIR__),
+                            "lib",
+                            "WannierNLQGResponses",
                             "src",
                             "MatrixElements",
                             "OpticalMomentumOverlap.jl",

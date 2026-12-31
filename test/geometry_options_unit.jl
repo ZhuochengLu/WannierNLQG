@@ -107,7 +107,10 @@ end
         physics = GeometryParameters(),
     )
     @test_throws ArgumentError R.resolved_numerical_values(request, :berry_curvature_dipole)
-    @test_throws ArgumentError M.geometry_isolated_spectrum_minimum_gap([0.0, 0.0], 1e-10)
+    @test_throws M.ScientificDomainDegeneracyError M.geometry_isolated_spectrum_minimum_gap(
+        [0.0, 0.0],
+        1e-10,
+    )
 end
 
 @testset "Public internal metric and derivatives need no external overlap" begin

@@ -103,12 +103,19 @@ def resolve_style(override: dict[str, Any] | None = None) -> dict[str, Any]:
     return style
 
 
-def check_environment(style: dict[str, Any]) -> None:
+def check_environment(style: dict[str, Any], *, strict_pdf_lock: bool = True) -> None:
     import matplotlib.font_manager as fm
 
-    from .pdf_validation import verify_dependency_lock, PDFValidationError
+    from .pdf_validation import (
+        PDFValidationError,
+        verify_dependency_lock,
+        verify_preview_dependencies,
+    )
     try:
-        verify_dependency_lock()
+        if strict_pdf_lock:
+            verify_dependency_lock()
+        else:
+            verify_preview_dependencies()
     except PDFValidationError as exc:
         raise VisualizationError(str(exc)) from exc
     family = str(style["font_family"])
@@ -132,8 +139,8 @@ def check_environment(style: dict[str, Any]) -> None:
             raise VisualizationError(f"required LaTeX package is unavailable: {package}")
 
 
-def apply_style(style: dict[str, Any]) -> None:
-    check_environment(style)
+def apply_style(style: dict[str, Any], *, strict_pdf_lock: bool = True) -> None:
+    check_environment(style, strict_pdf_lock=strict_pdf_lock)
     mpl.rcdefaults()
     mpl.rc("text", usetex=bool(style["latex"]))
     mpl.rc("font", family="serif")

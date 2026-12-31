@@ -14,18 +14,11 @@ const WORKFLOW_INPUT_KINDS = Dict(
     "coefficient_mapping" => Wannierization.CoefficientMappingSewing,
     "augmentation_aware_paw_q0" => Wannierization.AugmentationAwareSewing,
     "native_eigenstate" => Wannierization.NativeEigenstateGauge,
-    "star_covariant_paw" => Wannierization.StarCovariantPAWGauge,
     "native_dft" => Wannierization.NativeDFTHamiltonian,
-    "symmetrized_dft" => Wannierization.SymmetrizedDFTHamiltonian,
     "amn_exact_frozen" => Wannierization.AMNExactFrozenInitialization,
     "paw_scdm" => Wannierization.PAWSCDMInitialization,
     "projectability_disentanglement" =>
         Wannierization.ProjectabilityDisentanglementInitialization,
-    "fixed_gap" => Wannierization.FixedGapPAWBlockPartition,
-    "adaptive_evidence" => Wannierization.AdaptiveEvidencePAWBlockPartition,
-    "hamiltonian_weighted" => Wannierization.HamiltonianWeightedPAWBlockPartition,
-    "none" => Wannierization.NoDiscreteHamiltonianCorrection,
-    "far_band_covariance" => Wannierization.FarBandCovarianceCorrection,
 )
 
 # Resolve file and directory leaves against the TOML, including nested source/backend options.
@@ -118,8 +111,7 @@ end
 
 # Field names and defaults belong to the existing constructor; only explicit leaves are passed.
 function _workflow_input_struct(T, table, path, base_dir; excluded = ())
-    T === Wannierization.WannierizationSolverConfig &&
-        (excluded = (excluded..., "acceleration", "smv_fletcher_reeves_two_stage_audit_manifest"))
+    T === Wannierization.WannierizationSolverConfig && (excluded = (excluded..., "acceleration"))
     _task_input_keys(table, setdiff(string.(fieldnames(T)), collect(excluded)), path)
     arguments = Dict{Symbol, Any}()
     for (key, value) in table
@@ -163,8 +155,6 @@ function _workflow_input_matrices(table, path, base_dir)
         (Wannierization.ExternalOverlapProjectionMatrices, ("mmn_file", "amn_file")) :
         kind == "native_vasp_paw" ? (Wannierization.NativeVASPPAWMatrices, ("topology_mmn_file",)) :
         kind == "native_qe_paw" ? (Wannierization.NativeQEPAWMatrices, ("nnkp_file",)) :
-        kind == "symmetry_completed_qe_paw" ?
-        (Wannierization.SymmetryCompletedQEPAWMatrices, ("nnkp_file", "gauge_hdf5")) :
         throw(ArgumentError("$path.kind requires an existing explicit matrix-element provider"))
     _task_input_keys(table, ("kind", string.(fieldnames(T))...), path)
     all(key -> haskey(table, key), required) ||
@@ -252,6 +242,77 @@ function _workflow_absolute_paths!(table, base_dir)
     return table
 end
 
+# Materialize runtime-resolved PDWF multi-Otsu thresholds into replayable effective_config.toml.
+function _workflow_input_complete_runtime(input::WorkflowInputResolution, result)
+    actual_extra = Dict{String, Any}()
+    if !(
+        input.config isa Wannierization.WannierizationConfig &&
+        result isa Wannierization.WannierizationResult
+    )
+        return input, actual_extra
+    end
+    summary = result.input_summary
+    if get(summary, "pdwf_enabled", "") == "true"
+        actual_extra["pdwf_threshold_mode"] = get(summary, "pdwf_threshold_mode", "UNKNOWN")
+        actual_extra["pdwf_otsu_class_mode"] = get(summary, "pdwf_otsu_class_mode", "UNKNOWN")
+        if haskey(summary, "pdwf_dis_proj_min") && summary["pdwf_dis_proj_min"] != "NONE"
+            actual_extra["pdwf_dis_proj_min"] = parse(Float64, summary["pdwf_dis_proj_min"])
+        end
+        if haskey(summary, "pdwf_dis_proj_max") && summary["pdwf_dis_proj_max"] != "NONE"
+            actual_extra["pdwf_dis_proj_max"] = parse(Float64, summary["pdwf_dis_proj_max"])
+        end
+    end
+    isempty(get(input.metadata, "runtime_pending", [])) && return input, actual_extra
+    if input.config.input.dis_proj_auto &&
+       get(summary, "pdwf_threshold_mode", "") == "auto_multi_otsu" &&
+       haskey(actual_extra, "pdwf_dis_proj_min") &&
+       haskey(actual_extra, "pdwf_dis_proj_max") &&
+       result.status in (
+           Wannierization.COMPLETED,
+           Wannierization.COMPLETED_WITH_WARNINGS,
+           Wannierization.MAX_ITERATIONS,
+       )
+        metadata = deepcopy(input.metadata)
+        provenance = deepcopy(input.provenance)
+        effective = deepcopy(input.effective)
+        windows =
+            haskey(effective, "windows") && effective["windows"] isa AbstractDict ?
+            Dict{String, Any}(effective["windows"]) : Dict{String, Any}()
+        windows["dis_proj_min"] = actual_extra["pdwf_dis_proj_min"]
+        windows["dis_proj_max"] = actual_extra["pdwf_dis_proj_max"]
+        delete!(windows, "dis_proj_auto")
+        effective["windows"] = windows
+        metadata["runtime_pending"] = String[]
+        _task_input_record!(
+            provenance,
+            "windows.dis_proj_min",
+            windows["dis_proj_min"],
+            "DERIVED",
+            "PDWF multi-Otsu (dis_proj_auto = true)",
+            "Resolved from raw pre-Lowdin AMN projectability histogram at runtime.",
+        )
+        _task_input_record!(
+            provenance,
+            "windows.dis_proj_max",
+            windows["dis_proj_max"],
+            "DERIVED",
+            "PDWF multi-Otsu (dis_proj_auto = true)",
+            "Resolved from raw pre-Lowdin AMN projectability histogram at runtime.",
+        )
+        completed = WorkflowInputResolution(
+            input.config,
+            input.original,
+            effective,
+            provenance,
+            input.pending,
+            input.summaries,
+            metadata,
+        )
+        return completed, actual_extra
+    end
+    return input, actual_extra
+end
+
 """Run exactly the explicitly selected existing workflow and retain its original terminal qualification."""
 function run_task_input(
     input::WorkflowInputResolution;
@@ -308,19 +369,40 @@ function run_task_input(
         mpi.Initialized() && !mpi.Finalized() ? mpi.Comm_rank(mpi.COMM_WORLD) == 0 :
         (!deferred_root && root)
     if report_root && write_records
-        actual = Dict(
-            "qualification"=>"EXISTING_WORKFLOW_RESULT_NOT_UPGRADED",
-            "workflow_result_type"=>string(typeof(result)),
-            "workflow_status"=>hasproperty(result, :status) ? string(result.status) :
-                               "RESULT_RETURNED_NO_STATUS_ENUM",
-            "wall_seconds"=>(time_ns()-started)/1e9,
-            "julia_version"=>string(VERSION),
-            "julia_threads"=>Threads.nthreads(),
+        completed_input, runtime_actual = _workflow_input_complete_runtime(input, result)
+        actual_state = if result isa Wannierization.WannierizationResult
+            if result.status in (Wannierization.COMPLETED, Wannierization.COMPLETED_WITH_WARNINGS)
+                "COMPLETED"
+            elseif result.status == Wannierization.MAX_ITERATIONS
+                "COMPLETED_UNCONVERGED"
+            else
+                "FAILED"
+            end
+        else
+            "COMPLETED"
+        end
+        if result isa Wannierization.WannierizationResult
+            runtime_actual["converged"] =
+                result.status in (Wannierization.COMPLETED, Wannierization.COMPLETED_WITH_WARNINGS)
+            runtime_actual["thresholds_resolved"] =
+                isempty(get(completed_input.metadata, "runtime_pending", String[]))
+        end
+        actual = merge(
+            Dict{String, Any}(
+                "qualification"=>"EXISTING_WORKFLOW_RESULT_NOT_UPGRADED",
+                "workflow_result_type"=>string(typeof(result)),
+                "workflow_status"=>hasproperty(result, :status) ? string(result.status) :
+                                   "RESULT_RETURNED_NO_STATUS_ENUM",
+                "wall_seconds"=>(time_ns()-started)/1e9,
+                "julia_version"=>string(VERSION),
+                "julia_threads"=>Threads.nthreads(),
+            ),
+            runtime_actual,
         )
-        write_task_input_resolution(input, record_directory; actual_state = "COMPLETED", actual)
+        write_task_input_resolution(completed_input, record_directory; actual_state, actual)
         write_task_input_file(
             joinpath(record_directory, "run_provenance.toml"),
-            Dict("input"=>input.metadata, "actual"=>actual),
+            Dict("input"=>completed_input.metadata, "actual"=>actual),
         )
     end
     return result
@@ -346,7 +428,6 @@ function _workflow_input_effective_value(value)
             Wannierization.ExternalOverlapProjectionMatrices=>"external_overlap_projection",
             Wannierization.NativeVASPPAWMatrices=>"native_vasp_paw",
             Wannierization.NativeQEPAWMatrices=>"native_qe_paw",
-            Wannierization.SymmetryCompletedQEPAWMatrices=>"symmetry_completed_qe_paw",
         )
         result["kind"]=names[typeof(value)]
     else
@@ -358,9 +439,7 @@ function _workflow_input_effective_value(value)
         end
     end
     for field in fieldnames(typeof(value))
-        value isa Wannierization.WannierizationSolverConfig &&
-            field in (:acceleration, :smv_fletcher_reeves_two_stage_audit_manifest) &&
-            continue
+        value isa Wannierization.WannierizationSolverConfig && field === :acceleration && continue
         item=_workflow_input_effective_value(getfield(value, field))
         item === nothing || (result[string(field)]=item)
     end

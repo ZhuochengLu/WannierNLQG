@@ -2,7 +2,7 @@
 
 julia_version = "1.13.0"
 manifest_format = "2.1"
-project_hash = "c2879e3e5aeb819d164f2e90e702f3696b7a43c0"
+project_hash = "3fb47a5282467a24f909d9c75a06c7454ee326b3"
 
 [[deps.AbstractFFTs]]
 deps = ["LinearAlgebra"]
@@ -30,6 +30,12 @@ version = "1.11.0"
 [[deps.Base64]]
 uuid = "2a0f44e3-6c83-55bd-87e4-b1978d98bd5f"
 version = "1.11.0"
+
+[[deps.Combinatorics]]
+git-tree-sha1 = "c761b00e7755700f9cdf5b02039939d1359330e1"
+registries = "General"
+uuid = "861a8166-3701-5b0c-9a16-15d98fcdc6aa"
+version = "1.1.0"
 
 [[deps.CommonMark]]
 deps = ["PrecompileTools"]
@@ -68,10 +74,24 @@ registries = "General"
 uuid = "80545937-1184-4bc9-b283-396e91386b5c"
 version = "0.3.3"
 
+[[deps.DataStructures]]
+deps = ["OrderedCollections"]
+git-tree-sha1 = "b0bc6d2cad1fed8b7fd59a1551a991cb3d2809e6"
+registries = "General"
+uuid = "864edb3b-99cc-5e75-8d2d-829cb0a9cfe8"
+version = "0.19.6"
+
 [[deps.Dates]]
 deps = ["Printf"]
 uuid = "ade2ca70-3891-5945-98fb-dc099432e06a"
 version = "1.11.0"
+
+[[deps.DelimitedFiles]]
+deps = ["Mmap"]
+git-tree-sha1 = "9e2f36d3c96a820c678f2f1f1782582fcf685bae"
+registries = "General"
+uuid = "8bb1440f-4735-579b-a4ab-409b98df4dab"
+version = "1.9.1"
 
 [[deps.DiffResults]]
 deps = ["StaticArraysCore"]
@@ -144,6 +164,13 @@ git-tree-sha1 = "246c628cec062230b7d183aab88841fa94fcabe9"
 registries = "General"
 uuid = "c27321d9-0574-5035-807b-f59d2c89b15c"
 version = "1.5.0"
+
+[[deps.HCubature]]
+deps = ["Combinatorics", "DataStructures", "LinearAlgebra", "QuadGK", "StaticArrays"]
+git-tree-sha1 = "8ee627fb73ecba0b5254158b04d4745611b404a1"
+registries = "General"
+uuid = "19dc6840-f33b-545b-b366-655c7e3ffd49"
+version = "1.8.0"
 
 [[deps.HDF5]]
 deps = ["Compat", "HDF5_jll", "Libdl", "MPIPreferences", "Mmap", "Preferences", "Printf", "Random", "Requires", "UUIDs"]
@@ -402,6 +429,12 @@ registries = "General"
 uuid = "efe28fd5-8261-553b-a9e1-b2916fc3738e"
 version = "0.5.5+2"
 
+[[deps.OrderedCollections]]
+git-tree-sha1 = "05f45c2e0de6259db764adbfd2f1dc6d3f8de13c"
+registries = "General"
+uuid = "bac558e1-5e72-5ebc-8fee-abe8a469f55d"
+version = "2.0.1"
+
 [[deps.PCRE2_jll]]
 deps = ["Artifacts", "Libdl"]
 uuid = "efcefdf7-47ab-520b-bdef-62a2eaa19f15"
@@ -434,10 +467,10 @@ version = "0.3.3"
 
 [[deps.PrecompileTools]]
 deps = ["Preferences"]
-git-tree-sha1 = "edbeefc7a4889f528644251bdb5fc9ab5348bc2c"
+git-tree-sha1 = "5aa36f7049a63a1528fe8f7c3f2113413ffd4e1f"
 registries = "General"
 uuid = "aea7be01-6a6a-4083-8856-8a6e6704d82a"
-version = "1.3.4"
+version = "1.2.1"
 
 [[deps.Preferences]]
 deps = ["TOML"]
@@ -450,6 +483,19 @@ version = "1.5.2"
 deps = ["Unicode"]
 uuid = "de0858da-6303-5e67-8744-51eddeeeb8d7"
 version = "1.11.0"
+
+[[deps.QuadGK]]
+deps = ["DataStructures", "LinearAlgebra"]
+git-tree-sha1 = "5e8e8b0ab68215d7a2b14b9921a946fee794749e"
+registries = "General"
+uuid = "1fd47b50-473d-5c70-9696-f719f8f3bcdc"
+version = "2.11.3"
+
+    [deps.QuadGK.extensions]
+    QuadGKEnzymeExt = "Enzyme"
+
+    [deps.QuadGK.weakdeps]
+    Enzyme = "7da242da-08ed-463a-9acd-ee780be4f1d9"
 
 [[deps.Random]]
 deps = ["SHA"]
@@ -582,6 +628,29 @@ version = "1.11.0"
 [[deps.Unicode]]
 uuid = "4ec0a83e-493e-50e2-b9ac-8f72acf5a8f5"
 version = "1.11.0"
+
+[[deps.WannierNLQGBase]]
+deps = ["Dates", "LinearAlgebra", "Mmap", "Printf", "SHA", "Serialization", "TOML"]
+path = "../lib/WannierNLQGBase"
+uuid = "3546cd38-d7fa-48a0-8eab-4b90ac466f33"
+version = "1.3.0"
+weakdeps = ["FFTW", "HDF5", "JSON3"]
+
+    [deps.WannierNLQGBase.extensions]
+    WannierNLQGBaseFFTWExt = "FFTW"
+    WannierNLQGBaseOperatorBundleExt = ["HDF5", "JSON3"]
+
+[[deps.WannierNLQGResponses]]
+deps = ["Dates", "DelimitedFiles", "FFTW", "ForwardDiff", "HCubature", "LinearAlgebra", "MPI", "MPIPreferences", "Mmap", "PrecompileTools", "Printf", "SHA", "Serialization", "TOML", "WannierNLQGBase"]
+path = "../lib/WannierNLQGResponses"
+uuid = "a575d9ad-3e6f-4573-b21a-5d35795f5642"
+version = "1.3.0"
+
+[[deps.WannierNLQGWannier]]
+deps = ["HDF5", "JSON3", "LinearAlgebra", "PrecompileTools", "WannierNLQGBase"]
+path = "../lib/WannierNLQGWannier"
+uuid = "e78e89e8-ec00-4a3f-bcfc-afabea16bd96"
+version = "1.3.0"
 
 [[deps.XML2_jll]]
 deps = ["Artifacts", "JLLWrappers", "Libdl", "Libiconv_jll", "Zlib_jll"]

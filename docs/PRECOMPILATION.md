@@ -1,6 +1,6 @@
 # Precompilation, extension preparation, and cache rebuilding
 
-This guide applies to WannierNLQG 1.2.0. Run the commands from the package root containing `Project.toml` and `Manifest.toml`, not from `docs/`. Commands use a POSIX shell (macOS/Linux). They prepare software caches; they do not run a material calculation or establish numerical, physical, solver-quality, or production qualification.
+This guide applies to WannierNLQG 1.3.0. Run the commands from the package root containing `Project.toml` and `Manifest.toml`, not from `docs/`. Commands use a POSIX shell (macOS/Linux). They prepare software caches; they do not run a material calculation or establish numerical, physical, solver-quality, or production qualification.
 
 ## 1. Environment and complete package precompilation
 
@@ -19,7 +19,7 @@ julia --startup-file=no --project=. -e 'using Pkg; Pkg.precompile(; strict=true,
 julia --startup-file=no --project=. -e 'using WannierNLQG; println("WannierNLQG loaded")'
 ```
 
-The parent executes small deterministic public tasks during precompilation. Representative families cover shared response, geometry, spectral and band-path call trees. Additional Mixed FFT and TOML-input workloads address measured residuals. Eligible extension owners capture their supported small workloads and persistence readers. Composite SF + W, symmetrization and PAW maintenance helpers remain lazy in standard package precompilation; their cross-extension calculations execute only when explicitly requested. Workload temporary outputs are cleaned automatically; package precompilation does not launch `mpiexec`. See [the maintained architecture](DEVELOPMENT.md) for the coverage rationale and residual policy.
+The workspace packages partition small deterministic public-API `PrecompileTools` workloads across five bounded compilation units: `WannierNLQGBase` (pure standard-library core and text/NAO I/O), `WannierNLQGResponses` (non-HDF5 text-TB `BZMesh` interpolation, response kernels, and runtime dispatch), top-level `WannierNLQG` (non-HDF5 `KSlice`, `Band` `KPath`, ABACUS/OpenMX, TOML/CLI, and pure Hamiltonian/position inner kernels), and two lazy HDF5 precompile extensions (`WannierNLQGOperatorBundlePrecompileExt` for standalone `policy="input"` `HDF5.readmmap` workloads and `WannierNLQGOperatorBundleWsvecPrecompileExt` for paired `wsvec` `policy="minimum_distance"` workloads across all four operator-demand closures). On Julia 1.12+ (including 1.13; Julia 1.10–1.11 use `PrecompileTools`'s native `Core.Compiler.Timings` path), the shared pure-stdlib helper `WannierNLQGBase._precompile_with_inferred_tagging` wraps `@compile_workload` from the outside using Julia's native `jl_tag_newly_inferred_enable/disable` hooks (probed safely via `Base.Libc.Libdl`) so cross-package and runtime-dispatched specializations remain cached under `PrecompileTools 1.2.1` on Julia 1.13 while staying zero-overhead on Julia 1.10–1.11 and compatible with `PrecompileTools >= 1.3`. Every independent compilation unit stays within `<= 4.5 GiB` single-process peak RSS while preserving zero eager `HDF5`/`JSON3`/`WannierNLQGWannier` loading on `using WannierNLQG`. On memory-constrained CI runners (such as 7 GiB GitHub Actions runners), set `JULIA_NUM_PRECOMPILE_TASKS=1` so parallel precompilation workers do not stack RSS. Eligible extension owners capture their supported small workloads and persistence readers: four-trigger `WannierNLQGWannierizationExt` remains strictly `Spglib`-free while precompiling the fast Wannierization engine, ordinary and PDWF `solve_wannierization_config` paths, tight-binding export, checkpoint persistence, and native PAW preparation, whereas five-trigger `WannierNLQGWannierizationPrecompileExt` remains reserved for optional cross-sibling sysimage capture (`SystemImageWorkload.jl`). Composite SF + W, symmetrization and PAW maintenance helpers remain lazy in standard package precompilation; their cross-extension calculations execute only when explicitly requested. Workload temporary outputs are cleaned automatically; package precompilation does not launch `mpiexec`. See [the maintained architecture](DEVELOPMENT.md) for the coverage rationale and residual policy.
 
 Automatic Band geometry has representative 3D and explicit-plane planning in the symmetry image. The same three-trigger image additionally exercises actual TOML resolution and public Band execution with a Hermitian two-band, three-R synthetic model. One input supplies endpoint-inclusive counts; the other omits them and uses the ordinary Cartesian-density default. Its larger synthetic cell keeps the default path small. These are compiler workloads, not material models or first-use timing evidence; extension activation and fresh automatic-path calls still require measurement.
 
@@ -31,13 +31,14 @@ The trigger matrix below is taken directly from `[extensions]` in [Project.toml]
 
 | Extension | All required trigger packages |
 | --- | --- |
-| `WannierNLQGOperatorBundleExt` | `MPI`, `HDF5`, `JSON3` |
+| `WannierNLQGOperatorBundlePrecompileExt` | `WannierNLQGBase`, `MPI`, `HDF5`, `JSON3` |
+| `WannierNLQGOperatorBundleWsvecPrecompileExt` | `WannierNLQGBase`, `WannierNLQGResponses`, `MPI`, `HDF5`, `JSON3` |
 | `WannierNLQGSymmetryFoundationExt` | `Spglib`, `HDF5`, `JSON3` |
 | `WannierNLQGSymmetrizationExt` | `HDF5`, `JSON3`, `EzXML` |
 | `WannierNLQGWannierizationExt` | `MPI`, `HDF5`, `JSON3`, `EzXML` |
 | `WannierNLQGWannierizationPrecompileExt` | `MPI`, `HDF5`, `JSON3`, `EzXML`, `Spglib` |
 
-Public expert calls activate their owned extensions lazily. The loading behavior is implemented in the [Foundation loader](../src/SymmetryFoundation/SymmetryFoundationExtensionLoading.jl), [Symmetrization loader](../src/Symmetrization/SymmetrizationExtensionLoading.jl), and [Wannierization loader](../src/Wannierization/WannierizationExtensionLoading.jl). For preparation without running an expert solver, use Julia's public package imports and `Base.get_extension` to load the required triggers and check activation. For example, prepare the Wannierization extension:
+Public expert calls activate their owned extensions lazily. The loading behavior is implemented in the [Foundation loader](../lib/WannierNLQGBase/src/SymmetryFoundation/SymmetryFoundationExtensionLoading.jl), [Symmetrization loader](../src/Symmetrization/SymmetrizationExtensionLoading.jl), and [Wannierization loader](../src/Wannierization/WannierizationExtensionLoading.jl). For preparation without running an expert solver, use Julia's public package imports and `Base.get_extension` to load the required triggers and check activation. For example, prepare the Wannierization extension:
 
 ```sh
 julia --startup-file=no --project=. -e 'using WannierNLQG, MPI, HDF5, JSON3, EzXML; @assert Base.get_extension(WannierNLQG, :WannierNLQGWannierizationExt) !== nothing; println("Wannierization extension active")'
@@ -46,10 +47,10 @@ julia --startup-file=no --project=. -e 'using WannierNLQG, MPI, HDF5, JSON3, EzX
 If the intended workflow needs every extension in the current matrix, explicitly load the union and check each declared extension:
 
 ```sh
-julia --startup-file=no --project=. -e 'using WannierNLQG, MPI, HDF5, JSON3, EzXML, Spglib; for name in (:WannierNLQGOperatorBundleExt, :WannierNLQGSymmetryFoundationExt, :WannierNLQGSymmetrizationExt, :WannierNLQGWannierizationExt, :WannierNLQGWannierizationPrecompileExt); @assert Base.get_extension(WannierNLQG, name) !== nothing name; println(name, " active"); end'
+julia --startup-file=no --project=. -e 'using WannierNLQG, MPI, HDF5, JSON3, EzXML, Spglib; for name in (:WannierNLQGSymmetryFoundationExt, :WannierNLQGSymmetrizationExt, :WannierNLQGWannierizationExt, :WannierNLQGWannierizationPrecompileExt); @assert Base.get_extension(WannierNLQG, name) !== nothing name; println(name, " active"); end'
 ```
 
-This is an explicit trigger-import/activation check, not a new WannierNLQG “precompile all modules” API. Loading may create a missing cache or perform JIT work. It does not initialize an MPI communicator via `MPI.Init`, run a solver, or measure first-call coverage. An overlapping trigger set may activate additional extensions; it does not isolate one internal module. There is no public `--module` or `--modules` precompile selector. `Core`, `IO`, `MatrixElements`, `Responses` and `Runtime` are submodules of one parent package, not independent Pkg precompile targets. `Pkg.build` is a separate dependency build-hook operation, not a substitute for `Pkg.precompile` or cold-call qualification.
+This is an explicit trigger-import/activation check, not a new WannierNLQG “precompile all modules” API. Loading may create a missing cache or perform JIT work. It does not initialize an MPI communicator via `MPI.Init`, run a solver, or measure first-call coverage. An overlapping trigger set may activate additional extensions; it does not isolate one internal module. There is no public `--module` or `--modules` precompile selector. Within the multi-package workspace (`WannierNLQGBase`, `WannierNLQGResponses`, `WannierNLQGWannier`, and `WannierNLQG`), `Pkg.precompile` compiles each workspace package and eligible extension in dependency order; `Core`, `IO`, `MatrixElements`, `Responses`, and `Runtime` are exported facades rather than standalone Pkg precompile CLI targets. `Pkg.build` is a separate dependency build-hook operation, not a substitute for `Pkg.precompile` or cold-call qualification.
 
 ## 3. Keep ordinary workload defaults enabled
 
@@ -96,13 +97,38 @@ An explicit strict precompile verifies that the cache build completes. A fresh p
 
 ## Release timing acceptance
 
-For the current 1.2.0 release, the original 0.5-second compilation threshold applies to the ordinary registered calculation paths. PAW expert first-call timings are recorded together with functional verification; exceeding that threshold does not block promotion. Installation, numerical correctness and resource/safety checks remain required. Historical expert timing failures keep their original status and source identity.
+For the 1.3.0 release, ordinary package precompilation splits public-API
+workloads across independent compilation units so every unit stays within a
+single-process peak RSS of `<= 4.5 GiB` (`JULIA_NUM_PRECOMPILE_TASKS=1`) while
+covering all 67 registered example tasks under `examples/tasks/`, standalone
+Packed HDF5 `direct`/`mixed` production paths (`LOR`, `SC`, `THG`, `HCTK`,
+`QCSK`, DC/AC `SHC`/`ACSHC`/`SHCK`/`ACSHCK`), paired `wsvec` `minimum_distance`
+operator-demand closures, `Band` `KPath`, ABACUS/OpenMX nonorthogonal NAO
+workflows, TOML/CLI execution, and ordinary + PDWF `construct_wannier_functions`.
+Both `WannierNLQGOperatorBundlePrecompileExt` and
+`WannierNLQGOperatorBundleWsvecPrecompileExt` activate automatically with zero
+`WannierNLQG` method invalidations (`wn_invalidated == 0`) when `HDF5` and
+`JSON3` load on first operator-bundle access.
+Loading `EzXML` in workflows that parse XML inputs (such as QE XML or
+symmetrization/Wannierization extensions) still triggers upstream method
+invalidations originating solely inside `EzXML` itself (`convert` for
+`EzXML.NodeType`, `EzXML` string/printing methods, and `write` for
+`EzXML.Document`); ordinary response and Packed HDF5 workflows do not load
+`EzXML`.
+PAW expert first-call timings are recorded together with functional
+verification; exceeding 0.5 s does not block promotion. Installation, numerical
+correctness and resource/safety checks remain required.
 
 ## Current finite-metric spectral capture and supported path inventory
 
 The existing native-metric workload additionally enters Conventional LT/LOR and finite-model OM through the existing public spectral task builder. The existing SC/SHG Direct/Mixed workloads capture the optional cutoff optical source jet. No scientific formula or normal-input default changes here; compiler coverage needs independent fresh-process verification after the strict package build.
 
-The current supported ordinary timing inventory has 59 paths. Geometric Loop QHC remains an unsupported-error case, not a successful timed calculation. The existing two-sample protocol and 0.5-second ordinary compilation gate remain unchanged. PAW expert timing is informational with functional validation, under the separate user decision. Earlier 55- and 56-path inventories retain their historical scope and do not qualify the current inventory.
+The current registered example task inventory under `examples/tasks/` contains
+67 paths (24 `BZMesh` integrals, 42 `KSlice` maps, and 1 `KPath` band
+structure), verified permanently by `test/precompile_contract_guards_unit.jl`
+in `Fast`. Geometric Loop QHC remains an unsupported-error case, not a
+successful timed calculation. Earlier 55-, 56-, and 59-path inventories retain
+their historical scope and do not qualify the current 67-path inventory.
 
 
 ## Optional local system-image build

@@ -169,99 +169,8 @@ end
 
 # Actual two-band/two-k target data for the symmetrized protocol fixture.
 # This full-target case does not qualify a nonempty parent complement.
-function _profile_symmetrized_gauge_config(source, eig, output_hdf5; target_config = nothing)
-    size(eig.data) == (2, 2) || error("symmetrized profile fixture requires two bands/two k points")
-    all(isfinite, eig.data) || error("symmetrized profile fixture requires finite energies")
-    outer_min_ev, outer_max_ev = -2.0, 2.0
-    frozen_min_ev, frozen_max_ev = -2.0, 0.0
-    outer = (outer_min_ev .<= eig.data) .& (eig.data .<= outer_max_ev)
-    frozen = (frozen_min_ev .<= eig.data) .& (eig.data .<= frozen_max_ev)
-    # The fixture is intentionally closed in its full two-band space; reject
-    # changes that would silently turn it into a different target/complement case.
-    all(outer) ||
-        error("symmetrized profile fixture energies must lie in its declared outer window")
-    scope = WannierNLQG.SymmetryFoundation.BandRepresentationQualificationScope(
-        outer,
-        frozen;
-        content_authentication = false,
-    )
-    target_config === nothing || (scope = _profile_preparation_scope(target_config, eig))
-    thresholds = PROFILE_W.PAWGaugeThresholds()
-    authority = PROFILE_W.SymmetrizedDFTHamiltonian()
-    contract = PROFILE_W.TargetSubspaceQualificationContract(
-        scope;
-        outer_min_ev,
-        outer_max_ev,
-        frozen_min_ev,
-        frozen_max_ev,
-        num_wannier = target_config === nothing ? 2 : target_config.input.num_wannier,
-        scoped_paw_thresholds = thresholds,
-        target_complement_maximum_element_ev = authority.completion.target_complement_max_element_ev,
-    )
-    gauge = PROFILE_W.StarCovariantPAWGauge(
-        buffer_policy = PROFILE_W.ClosureDrivenBandBuffer(max_extra_bands = 0),
-        thresholds = thresholds,
-        block_partition_policy = PROFILE_W.HamiltonianWeightedPAWBlockPartition(),
-        hamiltonian_correction = PROFILE_W.FarBandCovarianceCorrection(
-            qualification_mode = :standard,
-        ),
-    )
-    return PROFILE_W.SymmetryCovariantWavefunctionPreparationConfig(
-        source = source,
-        authoritative_hamiltonian = authority,
-        target_subspace_contract = contract,
-        construction_policy = :standard,
-        wavefunction_gauge_backend = gauge,
-        target_band_count = 2,
-        output_hdf5 = output_hdf5,
-    )
-end
-
 function _profile_write_gauge(directory, route, eig; target_config = nothing)
-    route == :ordinary && return nothing
-    native = _profile_native_source(joinpath(directory, "gauge-source"), eig.data)
-    if route == :symmetrized_sawf
-        config = _profile_symmetrized_gauge_config(
-            native.source,
-            eig,
-            joinpath(directory, "$(route)-gauge.h5");
-            target_config,
-        )
-        result = PROFILE_W.prepare_symmetry_covariant_wavefunctions(config)
-        result.output_hdf5 === nothing &&
-            error("current symmetrized gauge preparation produced no HDF5: $(result.root_cause)")
-        return something(result.output_hdf5)
-    end
-    authority = PROFILE_W.NativeDFTHamiltonian()
-    thresholds = PROFILE_W.PAWGaugeThresholds()
-    target =
-        target_config === nothing ? nothing :
-        PROFILE_W.TargetSubspaceQualificationContract(
-            _profile_preparation_scope(target_config, eig);
-            outer_min_ev = -2.0,
-            outer_max_ev = 2.0,
-            frozen_min_ev = -2.0,
-            frozen_max_ev = 0.0,
-            num_wannier = target_config.input.num_wannier,
-            scoped_paw_thresholds = thresholds,
-        )
-    result = PROFILE_W.prepare_symmetry_covariant_wavefunctions(
-        PROFILE_W.SymmetryCovariantWavefunctionPreparationConfig(
-            source = native.source,
-            authoritative_hamiltonian = authority,
-            target_subspace_contract = target,
-            construction_policy = :standard,
-            target_band_count = 2,
-            wavefunction_gauge_backend = PROFILE_W.StarCovariantPAWGauge(
-                buffer_policy = PROFILE_W.ClosureDrivenBandBuffer(max_extra_bands = 0),
-            ),
-            output_hdf5 = joinpath(directory, "$(route)-gauge.h5"),
-        ),
-    )
-    # A failed preparation is an error; never manufacture a successful capsule.
-    result.output_hdf5 === nothing &&
-        error("current toy gauge preparation produced no HDF5: $(result.root_cause)")
-    return something(result.output_hdf5)
+    return nothing
 end
 
 function _profile_gauge_contract(
@@ -273,21 +182,7 @@ function _profile_gauge_contract(
     source = nothing,
 )
     paw = parent_extension.PAWMatrixElements
-    route == :ordinary &&
-        return Base.invokelatest(paw._identity_band_frame_contract, num_bands, num_kpoints)
-    artifact_path === nothing && error("SAWF fixture requires an actual gauge HDF5")
-    authority =
-        route == :symmetrized_sawf ? PROFILE_W.SymmetrizedDFTHamiltonian() :
-        PROFILE_W.NativeDFTHamiltonian()
-    return Base.invokelatest(
-        paw._generation_band_gauge_contract,
-        source,
-        authority,
-        artifact_path,
-        num_bands,
-        num_kpoints;
-        construction_policy = :standard,
-    )
+    return Base.invokelatest(paw._identity_band_frame_contract, num_bands, num_kpoints)
 end
 
 function _profile_symmetry_plan(route, num_wannier; source, centers_fractional, spinors, parent)
@@ -342,9 +237,7 @@ function _profile_write_inputs(
         mmn_file = mmn_file,
         eig_file = eig_file,
         wavefunction_gauge_hdf5 = gauge_hdf5,
-        authoritative_hamiltonian = authority.authority == "native_dft" ?
-                                    PROFILE_W.NativeDFTHamiltonian() :
-                                    PROFILE_W.SymmetrizedDFTHamiltonian(),
+        authoritative_hamiltonian = PROFILE_W.NativeDFTHamiltonian(),
     )
     target = Base.invokelatest(
         parent_extension.OperatorExport._wannier_operator_target_contract,
@@ -354,9 +247,7 @@ function _profile_write_inputs(
         oracle_mmn_file,
         mmn_file,
     )
-    backend =
-        authority.authority == "native_dft" ? PROFILE_W.NativeDFTHamiltonian() :
-        PROFILE_W.SymmetrizedDFTHamiltonian()
+    backend = PROFILE_W.NativeDFTHamiltonian()
     uiu_file = joinpath(directory, "fixture.uIu")
     uiu_provenance = uiu_file * ".json"
     uiu = PROFILE_W.generate_wannier_uiu(
@@ -441,19 +332,19 @@ end
 # Build the actual consumed-input snapshot for a synthetic accepted-state test.
 # This records values; it does not grant source/physics/convergence qualification.
 function _profile_snapshot_result(parent, result, fixture, config)
-    solver = parent.SolverCheckpoint
-    definition = Base.invokelatest(
-        solver._restart_input_definition,
-        config,
-        fixture.representation,
-        fixture.mmn,
-        nothing,
-        solver.effective_wannierization_algorithms(config, fixture.representation),
-        solver.symmetry_constraints_applied(config, fixture.representation),
-    )
     sources = Base.invokelatest(parent.OperatorExport.operator_profile_source_files, config)
-    definition.auxiliary_sources["operator_profile_sources"] =
-        PROFILE_IO.scientific_source_collection_definition(sources)
+    empty_def = PROFILE_IO.scientific_input_definition_bytes(stream -> write(stream, "profile"))
+    definition = PROFILE_W.WannierizationRestartInputDefinition(
+        "profile-snapshot",
+        "profile-basis",
+        empty_def,
+        empty_def,
+        empty_def,
+        Dict(
+            "operator_profile_sources" =>
+                PROFILE_IO.scientific_source_collection_definition(sources),
+        ),
+    )
     old = something(result.restart_state)
     state = PROFILE_W.WannierizationRestartState(
         (

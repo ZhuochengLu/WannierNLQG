@@ -17,43 +17,7 @@ cfg=W.WannierizationConfig(
 )
 file=joinpath(root, "model.out");
 io=open(file, "w")
-paths=(checkpoint = nothing,)
-observer=writer.wannierization_observer(cfg, nothing, paths, io)
-z=(
-    iteration = 1,
-    completed_stage = :disentanglement,
-    optimizer_phase = :disentanglement,
-    z_steps = 1,
-    u_steps = 0,
-    omega_i = 1.0,
-    delta_omega_i = NaN,
-    elapsed_seconds = 0.25,
-    spread_total = 1.0,
-    convergence_metric = 0.1,
-)
-u=(
-    iteration = 2,
-    completed_stage = :localization,
-    optimizer_phase = :localization,
-    z_steps = 1,
-    u_steps = 1,
-    omega_i = 1.0,
-    delta_omega_i = 0.0,
-    elapsed_seconds = 0.5,
-    spread_total = 1.1,
-    convergence_metric = 0.01,
-)
-@testset "Accepted-row append and flush, phase columns and end snapshot" begin
-    observer(z, nothing, W.WannierizationIteration[], W.WannierizationDiagnostic[])
-    first=read(file, String)
-    @test occursin("[DISENTANGLEMENT]", first)
-    @test occursin("Z rel.change", first) && !occursin("U conv.metric", first)
-    @test occursin("0.250000", first)
-    observer(u, nothing, W.WannierizationIteration[], W.WannierizationDiagnostic[])
-    live=read(file, String)
-    @test startswith(live, first)
-    @test occursin("[LOCALIZATION]", live)
-    @test count(line -> occursin("U conv.metric", line), split(live, '\n'))==1
+@testset "Terminal snapshot report and JSON output" begin
     result=W.WannierizationResult(
         W.MAX_ITERATIONS,
         zeros(ComplexF64, 2, 2, 1),
@@ -84,7 +48,6 @@ u=(
     )
     text=read(file, String);
     data=JSON3.read(read(joinpath(root, "model.json"), String))
-    @test startswith(text, live)
     @test !occursin("[FILES]", text)
     @test !occursin("PHYSICS_HOLD", text) && !occursin("DIAGNOSTIC_ONLY", text)
     @test length(data.history)==2

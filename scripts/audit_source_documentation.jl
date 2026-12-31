@@ -4,7 +4,7 @@ include(joinpath(@__DIR__, "SourceDocumentationAudit.jl"))
 using .SourceDocumentationAudit
 
 const ROOT = normpath(joinpath(@__DIR__, ".."))
-const SOURCE_ROOTS = [joinpath(ROOT, "src"), joinpath(ROOT, "ext")]
+const SOURCE_ROOTS = [joinpath(ROOT, "src"), joinpath(ROOT, "ext"), joinpath(ROOT, "lib")]
 
 function requested_output_path(arguments)
     for argument in arguments

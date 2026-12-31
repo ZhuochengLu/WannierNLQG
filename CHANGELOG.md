@@ -1,15 +1,65 @@
 # Changelog
 
-Current local software identity: **1.2.0**. This is the public source profile; remote publication is separate.
+## 1.3.0 — Task templates, localized inputs, PDWF and spin Hall conductivity
 
+- Query supported combinations with `list-tasks` or `list_tasks`. Generate TOML with
+  `init --task` or `init_template`, including method, sampling, source and symmetry
+  options. Read-only `--from-model` leaves unknown physics pending and protects inputs.
+- Import ABACUS sparse CSR (`nspin = 1/2/4`, `STRU` and `.orb`) and OpenMX
+  `.scfout` (scalar `3.8` and `scfout_v3`) through shared NAO normalization.
+  H/S-only models support `KPath` bands without a position operator.
+- Select PDWF windows from raw pre-Löwdin projections on external EIG/MMN/AMN
+  or native PAW routes. `dis_proj_auto` uses deterministic multi-Otsu thresholds.
+  PDWF requires `initialization = "amn"` with valid external AMN or native PAW
+  projections. `"random"` triggers `PROJECTABILITY_INPUT_PRECONDITION`.
+  SAWF checks representation closure without automatic band-block expansion.
+- Scan DC chemical potential (`SHC`/`SHCK`, `SpinHallParameters`) or AC photon
+  energy (`ACSHC`/`ACSHCK`, `ACSpinHallParameters`). Choose complete spin velocity
+  or a defined finite model. Read dimension-dependent SI tensors with `read_spin_hall_result`.
+- Extend magnetic symmetry handling to 66 of 67 task combinations, including separate
+  even and odd spin Hall channels. Slice reports leave numerical maps unchanged.
+- Reuse `ESKernel` workspaces and eliminate allocations on selected scratch paths.
+  Localized inputs share read-only model data by default (`copy_model = true` opts out).
+  `retain_raw = false` omits raw copies and their per-point diagnostics.
+- Reduce Wannier construction memory and propagate nonfinite PAW sewing maxima.
+  The fast solver preserves v1.2.0 `:strict_hold` behavior. If disentanglement
+  hits its limit without converging, localization convergence and qualification
+  remain `NOT_RUN`. Preserve caller ownership of initialized MPI.
+- Reuse adaptive cubature buffers while preserving caller-owned `nodes` copies
+  by default and isolating callback changes from internal replay. Verify and rebase
+  symmetry sidecars across directories, block output aliases even with overwrite,
+  and preserve Format-1 bytes when optional representation and subgroup settings are omitted.
+- **Migration**: Use one energy per task for all 17 energy-dependent `KSlice` quantities,
+  including `AHCK`, `LORK`, `BCDCK`, `BCQCK`, `SHCK` and `ACSHCK`. Read
+  `intrinsic_ahc_total.dat` with `# mu_eV=...` and omit `_E00001` on both `LORK`
+  tables (`# photon_energy_ev=...`). Multi-frequency `LOR` Integral is unchanged.
+- **Migration**: Use serial or threaded Wannier construction with `amn` or `random`,
+  terminal checkpoints and `num_dump_cycles = 0`. For PDWF, use only `amn` with
+  external AMN or native projections. Remove MPI construction, restart,
+  export recovery and iteration callbacks. Replace old star-gauge artifacts and
+  dependent PAW SCDM preparation with supported projection inputs.
+  See the [release notes](docs/RELEASE_NOTES.md) for migration details.
 
-## Input validation and Wannierization reports
+## 1.2.0 — Model inputs, integration and third-order responses
+
+- Add native Julia real-space hopping and direct analytic Hamiltonian inputs,
+  using the ordinary response registry with each basis and operator requirement.
+- Require explicit orbital centers and constant local spin matrices; derive
+  position, overlap and weighted operators from the finite point-orbital basis.
+- Add explicit/ForwardDiff/opt-in finite-difference derivatives with actual-use
+  evidence, bounded Cartesian integration and dimension-aware response units.
+- Add model-bound periodic symmetry declarations, Bloch representation validation
+  and hard covariance checks before supported q=0 response reduction.
+- Inherit the latest v1.1.0 three-mechanism linear-response output contract,
+  including its transport schema /2.0; unrelated storage schemas are unchanged.
+
+### Input validation and Wannierization reports
 
 - Check every explicit TOML numerical value before resolving legal overrides.
 - Keep detailed validation in JSON and summarize human-readable output with
   aligned metric labels, units, visible failures and grouped warnings.
 
-## Geometry and Wannier mesh inputs
+### Geometry and Wannier mesh inputs
 
 - Add direct standard-axis 1D/2D native model inputs with fixed one-Angstrom auxiliary reference directions, shared bulk normalization and unchanged physical sampling dimension. Existing complete 3x3 model inputs retain their original semantics.
 
@@ -23,7 +73,7 @@ Current local software identity: **1.2.0**. This is the public source profile; r
   or external matrix point lists. Preserve explicit input and reject conflicts.
 - See [migration and numerical compatibility](docs/GEOMETRY_OPTIONS_MIGRATION.md).
 
-## Shared response point kernels, integration and slice densities
+### Shared response point kernels, integration and slice densities
 
 - Separate worker-owned physical point evaluation from regular-grid, adaptive
   integration and slice consumers across existing charge, spin, geometric,
@@ -40,7 +90,7 @@ Current local software identity: **1.2.0**. This is the public source profile; r
   or translation into auxiliary directions. Strictly one-dimensional BCD/BCQ
   uses the existing zero Berry two-form rather than adding transverse dynamics.
 
-## Local 1.2.0: unified Numerics and third-order responses
+### Interface changes: unified Numerics and third-order responses
 
 - Breaking API: all tasks use `Numerics`; retired numerical constructors are removed without aliases. Optical, low-frequency, static-gap and Fermi-surface controls remain independent.
 - Add ordered jerk current (`JC/JCK`) and independent optimized THG (`THG/THGK`), complex tensors, terms and observables. Periodic results use reference-cell volume normalization; the retired response-level measure/thickness conversion fields explicitly fail and conversions belong to postprocessing.
@@ -48,26 +98,8 @@ Current local software identity: **1.2.0**. This is the public source profile; r
 - Jerk acceleration-channel and THG applicability and broadening conventions are
   documented in [third-order responses](docs/THIRD_ORDER_RESPONSES.md); no complete
   degenerate-block extension or material-convergence qualification is asserted.
-- Local implementation evidence and reference code are archived separately from the release source.
 
-This changelog records user-visible differences between public WannierNLQG
-releases. Version 1.0.0 establishes the public baseline; each later entry will
-describe changes relative to the preceding public tag.
-
-## 1.2.0 — Fixed point-orbital model inputs
-
-- Add native Julia real-space hopping and direct analytic Hamiltonian inputs,
-  using the ordinary response registry with each basis and operator requirement.
-- Require explicit orbital centers and constant local spin matrices; derive
-  position, overlap and weighted operators from the finite point-orbital basis.
-- Add explicit/ForwardDiff/opt-in finite-difference derivatives with actual-use
-  evidence, bounded Cartesian integration and dimension-aware response units.
-- Add model-bound periodic symmetry declarations, Bloch representation validation
-  and hard covariance checks before supported q=0 response reduction.
-- Inherit the latest v1.1.0 three-mechanism linear-response output contract,
-  including its transport schema /2.0; unrelated storage schemas are unchanged.
-
-## 1.1.1 — Local maintenance
+## 1.1.1 — Mixed-FFT maintenance
 
 - Retain multiple operator/offset/block FFT results within the existing
   per-workspace memory limit. Least-recently-used eviction reuses a compatible

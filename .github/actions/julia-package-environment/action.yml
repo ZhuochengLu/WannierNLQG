@@ -7,6 +7,7 @@ runs:
       shell: bash
       env:
         JULIA_PKG_PRECOMPILE_AUTO: '0'
+        JULIA_NUM_PRECOMPILE_TASKS: '1'
       run: |
         julia --project=. -e '
           using Pkg, TOML
@@ -36,6 +37,11 @@ runs:
               cp(locked_path, joinpath(consumer, "Manifest.toml"))
           end
           Pkg.activate(consumer)
+          Pkg.develop([
+              Pkg.PackageSpec(path = joinpath(root, "lib", "WannierNLQGBase")),
+              Pkg.PackageSpec(path = joinpath(root, "lib", "WannierNLQGWannier")),
+              Pkg.PackageSpec(path = joinpath(root, "lib", "WannierNLQGResponses")),
+          ]; preserve = Pkg.PRESERVE_ALL)
           Pkg.develop(Pkg.PackageSpec(path = root); preserve = Pkg.PRESERVE_ALL)
           Pkg.pin([Pkg.PackageSpec(name = name, version = VersionNumber(only(locked["deps"][name])["version"])) for name in generation_packages])
           Pkg.instantiate(; allow_autoprecomp = false)

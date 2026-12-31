@@ -1,6 +1,6 @@
 # Public interface and numerical contracts
 
-WannierNLQG 1.2.0 provides the grouped task API described in
+WannierNLQG 1.3.0 provides the grouped task API described in
 [Public API](docs/PUBLIC_API.md), the [TOML contract](docs/TEXT_INPUT.md), and
 [numerical controls](docs/NUMERICAL_CONTROLS.md). Unknown or inapplicable inputs
 are errors. Removed interfaces have no compatibility aliases or automatic input
@@ -15,6 +15,47 @@ The Wannierization expert API uses `ExternalOverlapProjectionMatrices` and
 `tb_output_formats`; the shared file writer is `IO.write_wannier_tb`.
 The character-reduction profile records its algorithm name, parameters and owned
 implementation identity. An identity does not establish material qualification.
+
+## Breaking changes and migration in 1.3.0
+
+1. **Unified single-energy `KSlice` contract across all 17 K-slice tasks**:
+   every K-slice task (`AHCK`, `LORK`, `LTK`, `OMK`, `BCDCK`, `BCQCK`, `SHCK`,
+   `ACSHCK`, and the optical/nonlinear K-slice tasks) requires a single energy
+   point (one Fermi energy or one photon energy). Passing multiple energies in
+   a K-slice task raises an explicit `ArgumentError` (for example
+   `INTRINSIC_HALL_KSLICE_REQUIRES_SINGLE_FERMI_ENERGY`,
+   `LINEAR_OPTICAL_KSLICE_REQUIRES_SINGLE_PHOTON_ENERGY`,
+   `BERRY_MULTIPOLE_KSLICE_REQUIRES_SINGLE_FERMI_ENERGY`,
+   `SPIN_HALL_KSLICE_REQUIRES_SINGLE_FERMI_ENERGY`, or
+   `AC_SPIN_HALL_KSLICE_REQUIRES_SINGLE_PHOTON_ENERGY`). Migrate multi-energy
+   slice runs to one single-energy task per energy value or to a `BZMesh`
+   integral task.
+2. **Normalized `LORK` and `AHCK` output filenames**: `LORK` writes
+   `linear_optical_response_{drude,quantum_metric,berry_curvature,total}.dat`
+   and `model_dielectric_increment_<term>_integrand.dat` without redundant
+   `_w1` suffixes, and `AHCK` writes `intrinsic_ahc_total.dat`. Update
+   downstream readers that hardcoded previous `LORK` `_w1` slice filenames.
+3. **Single-process Wannier construction and removed retired solver fields**:
+   Wannier construction supports `:serial` and `:threads` execution only (MPI
+   Wannier construction is not supported; MPI applies to response `BZMesh`/
+   `KSlice` sampling). The legacy `iteration_observer` keyword and the retired
+   solver fields
+   `WannierizationSolverConfig.smv_fletcher_reeves_two_stage_audit_thresholds`
+   and `WannierizationSolverConfig.smv_fletcher_reeves_two_stage_audit_manifest`
+   are removed; supplying any of them raises `ArgumentError`.
+4. **Retired mid-solve restart and periodic dump controls**:
+   `initialization = "restart"`, `recovery = "export"`, and
+   `num_dump_cycles > 0` are rejected at preflight on the active fast-engine
+   Wannierization path (`num_dump_cycles` defaults to `0`). Only terminal
+   `checkpoint_hdf5` snapshots are written after solve completion. Migrate
+   existing TOML/Julia workflows by removing `restart` / `recovery = "export"`
+   and keeping `num_dump_cycles = 0`.
+5. **Retired star-covariant PAW gauge and legacy PAW-SCDM preparation entry**:
+   `StarCovariantPAWGauge`, `wavefunction_gauge_hdf5`, and
+   `prepare_paw_scdm_input_artifact` are removed. Use the supported native
+   projection/Wannierization entry points (`construct_wannier_functions` with
+   `ProjectabilityDisentanglementInitialization`, `PAWSCDMInitialization`, or
+   `AMNInitialization`).
 
 ## Current mathematical data
 

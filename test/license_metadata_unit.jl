@@ -7,9 +7,9 @@ end
 @testset "software identity is independent of storage wire versions" begin
     mktempdir() do directory
         path = joinpath(directory, "Project.toml")
-        write(path, "version = \"1.2.0\"\n")
+        write(path, "version = \"1.3.0\"\n")
         @test LicenseMetadataFixture.check_software_project_version(directory)
-        write(path, "version = \"1.2.1-dev\"\n")
+        write(path, "version = \"1.2.2-dev\"\n")
         @test_throws ErrorException LicenseMetadataFixture.check_software_project_version(directory)
     end
 end
@@ -96,8 +96,8 @@ end
 end
 
 @testset "current model metadata checks the active route and migration boundary" begin
-    relative = joinpath("ext", "WannierNLQGOperatorBundleExt")
-    extension_name = "WannierNLQGOperatorBundleExt.jl"
+    relative = joinpath("lib", "WannierNLQGBase", "ext", "WannierNLQGBaseOperatorBundleExt")
+    extension_name = "WannierNLQGBaseOperatorBundleExt.jl"
     current_name = "CurrentModelFormat.jl"
     extension = read(joinpath(ROOT, relative, extension_name), String)
     current = read(joinpath(ROOT, relative, current_name), String)

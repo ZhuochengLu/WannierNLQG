@@ -57,6 +57,47 @@ def verify_dependency_lock():
             "execution": execution_identity()}
 
 
+PREVIEW_MINIMUM_VERSIONS: tuple[tuple[str, tuple[int, int]], ...] = (
+    ("numpy", (1, 26)),
+    ("matplotlib", (3, 8)),
+)
+
+
+def _numeric_major_minor(version_text: str) -> tuple[int, int] | None:
+    match = re.match(r"^\s*(\d+)(?:\.(\d+))?", str(version_text))
+    if match is None:
+        return None
+    return (int(match.group(1)), int(match.group(2) or 0))
+
+
+def verify_preview_dependencies():
+    """Relax exact patch pinning only for non-publication PNG preview runs."""
+    versions = {}
+    for name, minimum in PREVIEW_MINIMUM_VERSIONS:
+        try:
+            distribution = importlib.metadata.distribution(name)
+        except importlib.metadata.PackageNotFoundError as exc:
+            raise PDFValidationError(
+                f"preview dependency {name} is missing; required {name}>={minimum[0]}.{minimum[1]} "
+                "(select --python or set WANNIERNLQG_VISUALIZATION_PYTHON)"
+            ) from exc
+        actual = distribution.version
+        parsed = _numeric_major_minor(actual)
+        if parsed is None or parsed < minimum:
+            raise PDFValidationError(
+                f"preview dependency {name}={actual}; required {name}>={minimum[0]}.{minimum[1]}; "
+                "select a compatible --python interpreter or install scripts/visualization/requirements.txt"
+            )
+        versions[name] = {"version": actual, "metadata_path": str(distribution._path)}
+    execution = execution_identity()
+    distribution = importlib.metadata.distribution("matplotlib")
+    expected_module = Path(distribution.locate_file("matplotlib")).resolve()
+    actual_module = Path(execution["matplotlib_path"]).parent.resolve()
+    if execution["matplotlib_version"] != versions["matplotlib"]["version"] or actual_module != expected_module:
+        raise PDFValidationError("Matplotlib metadata/import identity mismatch; check selected interpreter and PYTHONPATH")
+    return {"mode": "png_preview", "packages": versions, "execution": execution}
+
+
 def _literal_bytes(token):
     source = token[1:-1]
     result = bytearray()

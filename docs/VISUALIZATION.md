@@ -16,14 +16,24 @@ Configuration precedence is command line, then `--config CONFIG.json`, then the 
 
 ```bash
 --config CONFIG.json
---style STYLE.json
---set style.axis_font_size=8
+--dump-default-config
+--validate-only
+--format {both,pdf,png}
+--style axis_font_size=8
 --curve 'dataset.marker="o"'
+--python /absolute/path/to/python3
 ```
 
-`--style` may override only fields already present in the style schema. JSON can select fonts, LaTeX, sizes, canvas, DPI, margins, subplot spacing, ticks, and legend placement. A `curves` object may select `color`, `linestyle`, `linewidth`, `marker`, `markevery`, `zorder`, `markerfacecolor`, `markeredgecolor`, and `markersize` by dataset id or label. Unknown fields fail closed.
+`--style FIELD=JSON` may override only fields already present in the style schema (for nested fields use dot notation, e.g. `--style legend.columns=2`). Use `--dump-default-config` on any entry script to inspect its complete JSON schema, and `--validate-only` to check input files and configuration without rendering. JSON can select fonts, LaTeX, sizes, canvas, DPI, margins, subplot spacing, ticks, and legend placement. A `curves` object may select `color`, `linestyle`, `linewidth`, `marker`, `markevery`, `zorder`, `markerfacecolor`, `markeredgecolor`, and `markersize` by dataset id or label. Unknown fields fail closed.
 
-The default publication profile requires Times New Roman, `pdflatex`, `newtxtext/newtxmath`, `bm`, and `textgreek`. Missing dependencies fail closed; the renderer does not silently substitute a font or Mathtext. Minor ticks are off by default. Major ticks use a 3.5-point length unless explicitly overridden. `style.legend.bbox_to_anchor` may be null or a finite two- or four-element array.
+### Python environment and publication vs. preview modes
+
+Select the Python interpreter with `--python /absolute/path/to/python3` or the `WANNIERNLQG_VISUALIZATION_PYTHON` environment variable (defaulting to `python3` on `PATH`).
+
+- **Strict PDF publication mode (default `--format both` or `--format pdf`)**: Requires the exact pinned Python environment in [`scripts/visualization/requirements.txt`](../scripts/visualization/requirements.txt) (`numpy==2.4.6`, `matplotlib==3.11.1`, etc.), Times New Roman, `latex`, `pdflatex`, `dvipng`, `kpsewhich`, the LaTeX packages `newtxtext`/`newtxmath`/`bm`/`textgreek`, Poppler (`pdftoppm`), and Ghostscript (`gs`). Missing dependencies or version mismatches fail closed; the renderer does not silently substitute a font or Mathtext.
+- **PNG-only quick preview (`--format png`)**: Skips PDF glyph/readback verification and accepts compatible Python package versions (`numpy >= 1.26`, `matplotlib >= 3.8`) while retaining explicit font/LaTeX checks (set `--style latex=false` if no TeX installation is present). Preview PNGs carry `qualification=PRESENTATION_ONLY` and do not establish native-PDF publication verification.
+
+Minor ticks are off by default. Major ticks use a 3.5-point length unless explicitly overridden. `style.legend.bbox_to_anchor` may be null or a finite two- or four-element array.
 
 ## Band structures
 
@@ -38,13 +48,13 @@ The old positional interface, `--bands/--path`, and the internal band-manifest b
 ```json
 {
   "mode": "single",
-  "datasets": [{
+  "reference": {
     "type": "wanniernlqg",
     "id": "demo",
     "label": "Synthetic model",
     "bands": "results/synthetic_bands.dat",
     "path": "results/synthetic_kpath.json"
-  }],
+  },
   "output": {"stem": "results/synthetic_bands", "formats": ["pdf", "png"]}
 }
 ```
@@ -102,6 +112,8 @@ One invocation writes the ordinary plot triplet and an `_errors` plot triplet. B
 
 ## Integral responses
 
+> **Supported table scope**: `scripts/plot_response_integral.jl` parses classic two-axis `# Efermi Omega <components...>` tables with interleaved `(real, imag)` columns produced by `SC`, `IC`, `SSC`, `ISC`, `PDSC`, and `PDIC`. Newer explicit-unit / per-component response families (`SHC`/`ACSHC`, `LOR`/`LT`/`AHC`/`OM`, `BCDC`/`BCQC`, `SHG`/`JC`/`THG`) use distinct self-describing table schemas and are rejected with an explicit format error by this legacy parser; read those tables directly with the public Julia readers (`read_spin_hall_result`, `read_linear_transport_result`, `read_orbital_magnetization_result`) or standard whitespace table loaders (e.g. `DelimitedFiles.readdlm` / `numpy.loadtxt`).
+
 The response parser requires each tensor component exactly once in the header; columns alternate as real and imaginary parts of each component.
 
 ```bash
@@ -124,13 +136,30 @@ Legend fields may be set through `style.legend` or response-specific top-level o
 
 ## K-slice maps
 
+> **Supported table scope**: `scripts/plot_kslice.jl` parses headerless 2D `(Nu, Nv)` grid matrices paired with `metadata.txt` (produced by pure quantum-geometry K-slices such as `BCK`/`QMK`/`QHCK`/`HCTK`/`BCDK`/`BCQK`/`QMDK`/`QMQK`/`QCSK`/`IBCK`/`IQMK`/`ZIBCK`/`ZIQMK`/`TPPK`/`SVK` and classic current K-slices `SCK`/`ICK`/`SSCK`/`ISCK`/`PDSCK`/`PDICK`). Tabular `(kx, ky, kz, ...)` K-slice outputs (`SHCK`/`ACSHCK`, `AHCK`/`LORK`/`LTK`/`OMK`, `BCDCK`/`BCQCK`, `SHGK`/`JCK`/`THGK`) use self-describing column tables rather than raw 2D matrices; read them with `read_spin_hall_result` or standard numeric table loaders.
+
 A raw two-dimensional matrix is insufficient. Supply the `metadata.txt` from the same run:
 
 ```bash
 julia --project=. scripts/plot_kslice.jl --config kslice_plot.json
 ```
 
-The parser checks calculation type, k mesh, origin, both slice vectors, quantity, method, matrix shape, and the declared output inventory. `single-map` accepts one real dataset and an optional paired imaginary dataset. `grid` requires explicit inline panels or an explicit manifest; outputs are never guessed from the metadata inventory.
+Minimal `single-map` configuration (`kslice_plot.json`):
+
+```json
+{
+  "mode": "single-map",
+  "metadata": "results/metadata.txt",
+  "data": ["results/synthetic_demo_bck_subspace_1_2_conv.dat"],
+  "part": "real",
+  "coordinate": "fractional",
+  "norm": "diverging",
+  "colorbar_label": "Berry curvature",
+  "output": {"stem": "results/bck_map", "formats": ["pdf", "png"]}
+}
+```
+
+Use `--dump-default-config` for the full schema (including `"imag"` for complex real/imaginary matrix pairs and `"panels"` / `"panel_manifest"` for `"mode": "grid"`). The parser checks calculation type, k mesh, origin, both slice vectors, quantity, method, matrix shape, and the declared output inventory. `single-map` accepts one real dataset in `"data"` and an optional paired imaginary dataset in `"imag"`. `grid` requires explicit inline panels or an explicit manifest; outputs are never guessed from the metadata inventory.
 
 Each panel may select `part`, `norm`, `vmin`, `vmax`, `linthresh`, `percentile`, `cmap`, `colorbar_label`, title, unescaped math title, label, and order. One page may combine diverging, positive-log, signed-log, and phase normalization. Imaginary, magnitude, and phase views require an explicit imaginary partner.
 

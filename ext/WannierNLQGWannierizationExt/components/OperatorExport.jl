@@ -8,7 +8,8 @@ import WannierNLQG.Core: validate_ordinary_construction_policy
 
 import Dates: UTC, now
 import HDF5
-import LinearAlgebra: Diagonal, Hermitian, I, diag, dot, eigvals, norm, rank, svdvals
+import LinearAlgebra:
+    Diagonal, Hermitian, I, diag, dot, eigvals, eigvals!, mul!, norm, rank, svdvals
 import Printf: @printf, @sprintf
 import SHA
 import JSON3
@@ -79,7 +80,6 @@ import WannierNLQG.Wannierization:
     MAX_ITERATIONS,
     NativeDFTHamiltonian,
     SMV_FLETCHER_REEVES_TWO_STAGE_ALGORITHM_CONTRACT_VERSION,
-    SymmetrizedDFTHamiltonian,
     WannierizationConfig,
     TB_SYMMETRY_QUALIFICATION_SCHEMA,
     TB_SYMMETRY_QUALIFICATION_SCHEMA_VERSION,
@@ -134,13 +134,11 @@ import ..PAWMatrixElements:
     with_generation_gauge_reuse,
     read_generation_gauge,
     generation_gauge_source,
-    STAR_COVARIANT_PAW_GAUGE_SCHEMA,
     WANNIER_UIU_GENERATION_SCHEMA,
     WANNIER_UIU_GENERATION_SCHEMA_VERSION,
     generation_band_gauge_contract,
     native_hamiltonian_gauge_covariance_residual,
     read_and_validate_spn_provenance,
-    read_star_covariant_paw_gauge_hdf5,
     transform_generation_link,
     transform_generation_single,
     star_authoritative_hamiltonian_definition,
@@ -155,16 +153,12 @@ import ..PAWMatrixElements:
     validate_operator_target_contract_frame,
     validate_generation_spn_provenance
 import ..SolverCheckpoint:
-    SYMMETRY_PROJECTED_SMV_FR_CONTRACT,
     checkpoint_stopping_reason,
     finite_difference_weights,
-    is_symmetry_projected_smv_fr,
-    orthonormalize_columns,
     projector_covariance_tolerance,
     wannierization_production_eligible,
     wannierization_result_is_finite,
     read_wannierization_checkpoint_hdf5,
-    validate_restart_scientific_inputs,
     read_checkpoint_publication,
     write_wannierization_checkpoint_hdf5
 
@@ -191,7 +185,6 @@ const validate_completed_operator_pair = _validate_completed_operator_pair
 const validate_completed_operator_set = _validate_completed_operator_set
 const wannier_operator_target_contract = _wannier_operator_target_contract
 const real_space_hermiticity_error = _real_space_hermiticity_error
-const wannierization_observer = _wannierization_observer
 const tb_symmetry_incomplete = _tb_symmetry_incomplete
 const tb_symmetry_unavailable = _tb_symmetry_unavailable
 const wannierization_output_paths = _wannierization_output_paths
@@ -216,7 +209,6 @@ const OPERATOR_EXPORT_INTEGRATION_API = (
     :validate_completed_operator_set,
     :wannier_operator_target_contract,
     :real_space_hermiticity_error,
-    :wannierization_observer,
     :tb_symmetry_incomplete,
     :tb_symmetry_unavailable,
     :wannierization_output_paths,

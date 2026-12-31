@@ -1,56 +1,60 @@
-# WannierNLQG v1.2.0
+# WannierNLQG v1.3.0
 
-WannierNLQG 1.2.0 adds third-order optical responses, user-defined tight-binding, analytical k·p Hamiltonians, nonorthogonal localized-basis inputs, adaptive k-space integration and a TOML-based calculation interface. It also corrects finite-momentum optical links and revises quantum-geometry defaults. Existing users should review the breaking changes below before reusing inputs or comparing results.
+Compared with public v1.2.0, this release lets you generate task-specific inputs, import ABACUS models, select Wannier bands by projectability and calculate DC and AC spin Hall conductivity. Before upgrading, split multi-energy slices into separate tasks and review the Wannier construction and checkpoint changes below.
 
 ## New features
 
-### TOML input and a common command-line workflow
+### Discover tasks and generate inputs
 
-- `scripts/wanniernlqg.jl` offers **`init`, `check`, `explain` and `run`**, so ordinary calculations can be configured without writing a Julia driver.
-- The frontend uses the existing typed task API and records explicit inputs, resolved defaults, effective settings and actual execution provenance. Configuration checks do not run response integrations or establish material convergence.
+- **Registry queries**: `julia --project=. scripts/wanniernlqg.jl list-tasks` and Julia's `list_tasks` show the methods, sampling choices and operators available for a task.
+- **TOML templates**: Use `julia --project=. scripts/wanniernlqg.jl init input.toml --task SHC` or `init_template`. Refine the request with `--method`, `--sampling`, `--source` and `--symmetry`. The read-only `--from-model` probe inspects metadata and leaves unknown physical inputs for you to supply. Model files, companions and symmetry inputs are protected even when replacing a template is explicitly allowed.
 
-### Nonorthogonal localized-basis support
+### Nonorthogonal atomic-orbital inputs
 
-- `NonorthogonalLocalizedModel` / `NonorthogonalLocalizedInput` accept real-space Hamiltonian, overlap and position matrices and use generalized eigensystems for supported calculations. Input containing only Hamiltonian and overlap matrices is also admitted for operations that do not require the position operator; it does not silently provide a zero position matrix.
-- **Supported software input: OpenMX.** The current file-input route supports documented scalar 3.8 and explicitly declared `scfout_v3` scalar, collinear and spinor files. Imported data must satisfy the documented lattice, translation, unit, spin, orbital-ordering and Bloch-convention requirements and provide the operators required by the selected task.
-- Nonorthogonal finite-q response and external quantum-metric completion are not supported. Input admission does not imply that every response/model combination or material is qualified.
+- **ABACUS sparse CSR**: Set `source = "abacus"` for `nspin = 1`, `2` or `4`. The reader checks `STRU`, orbital shell headers (`.orb`) and the sparse operator files. Hamiltonian-and-overlap-only data (`position_r = nothing`) support Band on `KPath`. Calculations requiring position matrix elements reject missing data.
+- **Shared normalization**: The Julia standard-library `LocalizedNAONormalization` pipeline handles units, orbital order and translation partners. The unified OpenMX `.scfout` binary core reads scalar `3.8` and scalar, collinear or spinor `scfout_v3`. Spinful inputs require explicit magnetic and spin-orbit declarations.
+- **Memory use**: `TaskConfig` shares a `NonorthogonalLocalizedInput` read-only by default. Select `copy_model = true` for an independent copy. Compact `retain_raw = false` keeps effective operators and omits raw arrays and their per-point diagnostics.
 
-### User-defined tight-binding and analytical k·p models
+### Projectability-disentangled Wannier functions (PDWF)
 
-- **Real-space tight-binding models:** `RealSpaceTBInput` accepts user-defined hopping arrays and explicit orbital centers.
-- **Analytical k·p models:** `AnalyticKInput` accepts a Julia Hamiltonian callback `callback(k, parameters)` directly, with Cartesian k in inverse Angstrom and Hamiltonian matrix elements in eV. Supported basis declarations are fixed orthogonal point orbitals or a fixed, k-independent orthonormal basis. Derivatives can be supplied explicitly, obtained with ForwardDiff, or evaluated by explicitly selected finite differences. Nonperiodic models declare `periodic=false`; the callback must cover all required derivative and finite-q evaluation points. The supplied [nonperiodic k·p example](../examples/native_models/nonperiodic_kp.jl) demonstrates this input route.
-- Both model interfaces use the registered task API, subject to each task's operator and basis requirements. Analytic callbacks are supplied by the Julia caller, not constructed from a standalone TOML file; general k-dependent bases are unsupported. Mesh convergence and the k·p integration cutoff must be checked separately.
+- **Initialization**: PDWF requires `initialization = "amn"` and valid external AMN or native PAW projections. Choosing `"random"` triggers `PROJECTABILITY_INPUT_PRECONDITION`.
+- **Band selection**: For ordinary external EIG/MMN/AMN or native PAW projections, compute $p_{n\mathbf{k}}=\sum_j |A^{(\mathbf{k})}_{nj}|^2$ before Löwdin orthogonalization. The outer window is $O=E_{\mathrm{out}}\cap P_{\mathrm{out}}$ and the frozen window is $F=E_{\mathrm{froz}}\cup X_{\mathrm{froz}}\cup P_{\mathrm{froz}}$. Every point must satisfy $F\subseteq O$ and $|F|\le N_w\le |O|$.
+- **Automatic thresholds**: `dis_proj_auto = true` selects deterministic three-class multi-Otsu thresholds in pure Julia using 256 bins, with a two-class fallback for two occupied bins. The resolved values are saved in `effective_config.toml`. Symmetry-adapted Wannier functions (SAWF) require native input and representation closure without automatic `band_block_labels` expansion.
+- **Methods**: See Qiao, Pizzi, & Marzari, *npj Comput. Mater.* **9**, 208 (2023), and Souza, Marzari, & Vanderbilt, *Phys. Rev. B* **65**, 035109 (2001).
 
-### Jerk current and third-harmonic generation
+### DC and AC spin Hall conductivity
 
-- **Jerk current (`JC` / `JCK`)** provides the ordered third-order acceleration-channel material coefficient for Brillouin-zone integrals and k-space slices, with complex tensor output and symmetric or antisymmetric optical-index projections. The reported coefficient excludes relaxation lifetimes; a chosen steady-state model supplies those separately.
-- **Third-harmonic generation (`THG` / `THGK`)** provides complex conductivity and susceptibility, with independently implemented regrouped and unregrouped formulations and term-resolved output. Users can select tensor components for integral calculations or one component and energy for a slice.
-- Periodic Jerk/THG results use three-dimensional reference-cell volume normalization. Nonperiodic results follow the documented model-level reference geometry and physical integration measure; existing complete 3x3 declarations retain their original continuum convention. Sheet, line and effective-thickness unit conversions belong to postprocessing, and the removed response-layer measure selectors are rejected. Periodic finite regions retain their original Brillouin-zone fraction.
+- **Independent scans**: `spin_hall_conductivity` (`SHC`/`SHCK`, `SpinHallParameters`) scans chemical potential. `ac_spin_hall_conductivity` (`ACSHC`/`ACSHCK`, `ACSpinHallParameters`) scans photon energy at fixed chemical potential with positive broadening. `read_spin_hall_result` validates table names, axes, units, dimensions and counts.
+- **Operator choice**: The default `:complete_spin_velocity` requires all six operators, including the spin-weighted products with the Hamiltonian, position and their product. Choose `:defined_finite_model` only for a closed model with Hamiltonian, position and spin.
+- **Magnetic symmetry**: The intrinsic `i-type` channel is $\mathcal{T}$-even and the magnetic `c-type` channel is $\mathcal{T}$-odd. At `spatial_dimension = 2`, spin polarization $\gamma=3$ remains available independently of the two spatial axes.
+- **Units**: The integral reports $\hbar/2e$ times $\mathrm{S\cdot m}$ in 1D, $\mathrm{S}$ in 2D and $\mathrm{S/m}$ in 3D. For a slab, $\sigma^{\mathrm{2D}}=L_z\sigma^{\mathrm{3D}}$. The bulk conversion is $1\,(\hbar/e)(\Omega\cdot\mathrm{cm})^{-1}=200\,(\hbar/2e)\,\mathrm{S/m}$.
+- **Methods**: See Qiao et al., *Phys. Rev. B* **98**, 214402 (2018), and Ryoo, Park, & Souza, *Phys. Rev. B* **99**, 235113 (2019).
 
-### K-point sampling and adaptive mesh integration
+### Symmetry and execution
 
-- **Explicit sampling domains:** use `BZMesh` for Brillouin-zone integration, `KPath` and `KSlice` for supported path and slice calculations, and `KRegion` for bounded Cartesian integration, including nonperiodic k·p models. Region quadrature and the physical integration cutoff are explicit. User-defined periodic models can declare symmetry with representation and covariance checks before supported response reduction.
-- **Adaptive integration:** `HAdaptiveCubature` refines a one-, two- or three-dimensional physical domain using absolute/relative tolerance and complete-rule evaluation-budget controls. Applicable Integral routes reuse their existing point kernels, with response-specific model, basis and operator requirements. Current adaptive response routes use Direct evaluation at q=0 and require their documented positive temperature and broadening. The independent zero-temperature intrinsic Hall task retains uniform integration; nonorthogonal THG and affine-region adaptive integration remain unsupported. See [adaptive integration](ADAPTIVE_INTEGRATION.md) for supported routes and error conventions.
-- **Concurrent MPI rule evaluation:** multiple nodes within one cubature rule can execute concurrently, including THG, while rank zero retains one global refinement tree, error norm and budget. The full supplied domain is evaluated without adaptive symmetry reduction. Embedded error estimates are diagnostics, not convergence guarantees. A budget-limited result is retained with a warning; independent mesh/cutoff and narrow-feature checks remain necessary.
+- **Magnetic k meshes**: Symmetry handling covers 66 of 67 registered task combinations. Eligible integrals can use orbit reduction. Slices provide symmetry reports without projecting the map. Band paths are excluded.
+- **Workspace reuse**: Shared `ESKernel` spectral and Fourier workspaces reduce temporary storage. Selected warmed-up scratch paths allocate no heap memory. Wannier construction also reuses symmetry workspaces and reduces intermediate storage. Adaptive cubature reuses internal buffers while preserving caller-owned copies of `nodes` by default. Changes made by a batch callback leave the internal replay coordinates intact.
+- **Wannier solver**: The fast engine preserves the v1.2.0 `:strict_hold` behavior. If the Z stage reaches its iteration limit without converging, localization convergence and qualification both remain `NOT_RUN`.
 
 ## Fixes and numerical corrections
 
-- **Photon-drag optical links**: PDIC and PDSC on the orthogonal Wannier Hamiltonian/position route now use the first-order optical momentum link built from the raw position connection, including all nonzero momentum directions and the required endpoint convention transforms. This removes the historical center-only treatment from the ordinary finite-q path without adding an input switch.
-
-The existing complete finite-q response expressions remain in use. The repair does not extend nonorthogonal finite-q support or imply accuracy beyond the optical input's stated first-order scope. Historical center-only results should not be treated as validation of the corrected path.
+- **PAW diagnostics**: Strict band-sewing checks propagate nonfinite maxima.
+- **Portable symmetry artifacts**: Qualification verifies a representation sidecar relative to the original artifact and rewrites its reference relative to the new destination.
+- **Input protection**: Qualification rejects output aliases of scientific inputs and collisions between outputs, including report-only runs and explicit overwrite requests.
+- **Format-1 compatibility**: Omitting optional representation and subgroup settings preserves the original artifact bytes for identical inputs and timestamp.
 
 ## Breaking changes and migration
 
-- **Replace retired numerical constructors with `Numerics`**: All tasks now use `Numerics(...)`. `OpticalNumerics`, `GeometryNumerics`, `SHGNumerics`, `BandNumerics`, `LinearResponseNumerics`, `OrbitalNumerics` and `FermiSurfaceBroadening` have been removed, with **no compatibility aliases**. Optical linewidth, low-frequency broadening, intermediate-state regularization, spectral-gap tolerance and Fermi-surface controls remain independent.
-
-See [Numerical controls](NUMERICAL_CONTROLS.md) for replacements. THG uses the documented distribution-broadening prescription; removed causal selectors are not silently reinterpreted.
+- **Split energy scans**: All 17 energy-dependent `KSlice` quantities take exactly one energy per task. Give each map a distinct ID or use an Integral scan. `AHCK`, `BCDCK`/`BCQCK` and `SHCK` require one Fermi energy. Their errors are `INTRINSIC_HALL_KSLICE_REQUIRES_SINGLE_FERMI_ENERGY`, `BERRY_MULTIPOLE_KSLICE_REQUIRES_SINGLE_FERMI_ENERGY` and `SPIN_HALL_KSLICE_REQUIRES_SINGLE_FERMI_ENERGY`, respectively. `LORK` and `ACSHCK` require one photon energy (`LINEAR_OPTICAL_KSLICE_REQUIRES_SINGLE_PHOTON_ENERGY` and `AC_SPIN_HALL_KSLICE_REQUIRES_SINGLE_PHOTON_ENERGY`).
+- **Update file readers**: `AHCK` writes `intrinsic_ahc_total.dat` with `# mu_eV=...`. Drop the `_E00001` suffix for `LORK`. Read `linear_optical_response_<term>.dat` and, at positive energy, `model_dielectric_increment_<term>_integrand.dat` with `# photon_energy_ev=...`. Multi-frequency `LOR` Integral output is unchanged. See [single-energy slices](../USER_GUIDE.md#single-energy-slices).
+- **Run Wannier construction in one process**: Replace `parallel = :mpi` with `:serial` or `:threads` and remove `iteration_observer` callbacks. MPI remains available for supported response calculations.
+- **Start a fresh solve**: Replace `initialization = "restart"` with `"amn"` for PDWF and supply external AMN or native projections. Other solves can also use `"random"`. Remove `restart_hdf5` and `recovery = "export"`, and set `num_dump_cycles = 0` (previously 100 by default). Terminal HDF5 checkpoints support inspection and export, without mid-solve continuation.
+- **Rebuild gauge-dependent inputs**: The old `StarCovariantPAWGauge` artifact route, `wavefunction_gauge_hdf5` reads and dependent `prepare_paw_scdm_input_artifact` preparation are retired. Use supported native projections or ordinary external matrices as described in [Wannier construction](WANNIERIZATION.md).
 
 ## Scope and known limitations
 
-General k-dependent bases and nonorthogonal finite-q response are not introduced by this release. Jerk/THG degeneracy handling, close-gap diagnostics and supported operator combinations retain their documented restrictions. Software tests do not establish material convergence or production eligibility, and saved tutorial results retain their original calculation identities.
+Metadata probes leave numerical validation to the reader. Nonorthogonal finite-momentum responses and external metric completion remain unsupported. Spin Hall results depend on the specified operator subspace. Check basis completeness, mesh convergence and broadening for each material.
 
 ## Documentation and verification
 
-See the package documentation for [third-order responses](THIRD_ORDER_RESPONSES.md), [user-defined models](NATIVE_MODELS.md), [nonorthogonal inputs](NONORTHOGONAL_LOCALIZED.md), [TOML/CLI usage](TEXT_INPUT.md) and [finite-q optical links](FINITE_Q_OPTICAL_LINKS.md).
-
-Use `SOURCE_MANIFEST.tsv` and `SHA256SUMS` for source verification. Full checksums and source-specific validation records belong in the accompanying verification materials, not in this release narrative. Download links will be added when the release is published.
+Follow the [installation instructions](../README.md#installation-and-first-run) for the source archive. See [TOML and CLI](TEXT_INPUT.md), [localized inputs](NONORTHOGONAL_LOCALIZED.md), [spin Hall conductivity](SPIN_HALL_CONDUCTIVITY.md) and [magnetic symmetry](RESPONSE_KMESH_SYMMETRY.md). Verify the files with the [source manifest](../SOURCE_MANIFEST.tsv) and [checksums](../SHA256SUMS). Before publication the final public tree requires an independent full run of the engineering, scientific comparison, cold performance, source audit and loaded-path checks.

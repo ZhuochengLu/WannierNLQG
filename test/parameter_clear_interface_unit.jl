@@ -109,38 +109,35 @@ case!("openmx_existing_threshold_text_forwarding") do
 end
 
 case!("unused_solver_audit_hook_rejected") do
-    key = :smv_fletcher_reeves_two_stage_audit_manifest
     original = W.WannierizationSolverConfig()
-    @test getfield(original, key) === nothing
-    @test_throws ArgumentError W.WannierizationSolverConfig(; key => "not-used.json")
-    @test_throws ArgumentError R._workflow_stage_solver(Dict(String(key) => "not-used.json"))
-    @test_throws ArgumentError R._workflow_input_struct(
-        W.WannierizationSolverConfig,
-        Dict(String(key) => "not-used.json"),
-        "solver",
-        pwd(),
-    )
-    @test_throws ArgumentError W._replace_wannierization_group(
-        original,
-        NamedTuple{(key,)}(("not-used.json",)),
-    )
     effective = R._workflow_input_effective_value(original)
-    @test !haskey(effective, String(key))
+    for (key, sample) in (
+        (:smv_fletcher_reeves_two_stage_audit_manifest, "not-used.json"),
+        (
+            :smv_fletcher_reeves_two_stage_audit_thresholds,
+            Dict("u_nonstep_relative_tolerance" => 1e-8),
+        ),
+    )
+        @test !hasfield(W.WannierizationSolverConfig, key)
+        @test_throws ArgumentError W.WannierizationSolverConfig(; key => sample)
+        @test_throws ArgumentError R._workflow_stage_solver(Dict(String(key) => sample))
+        @test_throws ArgumentError R._workflow_input_struct(
+            W.WannierizationSolverConfig,
+            Dict(String(key) => sample),
+            "solver",
+            pwd(),
+        )
+        @test_throws ArgumentError W._replace_wannierization_group(
+            original,
+            NamedTuple{(key,)}((sample,)),
+        )
+        @test !haskey(effective, String(key))
+    end
     @test !haskey(effective, "acceleration")
     @test R._workflow_stage_solver(Dict()).stage_controls == original.stage_controls
-    @test isdefined(W, :smv_fletcher_reeves_two_stage_audit)
-    # Internal historical records remain structurally readable, but are not new user inputs.
-    historical =
-        InternalSolverFixture.replace_group(original, NamedTuple{(key,)}(("old-manifest.json",)))
-    @test getfield(historical, key) == "old-manifest.json"
-    @test !haskey(R._workflow_input_effective_value(historical), String(key))
-    fixture = synthetic_wannierization_fixture()
-    historical_config = modified_wannierization_config(
-        fixture.config;
-        smv_fletcher_reeves_two_stage_audit_manifest = "old-manifest.json",
-    )
-    @test Base.invokelatest(W._restart_config_repr, fixture.config) ==
-          Base.invokelatest(W._restart_config_repr, historical_config)
+    @test !isdefined(W, :smv_fletcher_reeves_two_stage_audit)
+    @test !isdefined(W, :SMVFletcherReevesTwoStageAuditThresholds)
+    @test !isdefined(W, :DisentanglementState)
 end
 
 case!("invalid_integer_and_internal_step_boundaries") do
@@ -153,13 +150,13 @@ case!("invalid_integer_and_internal_step_boundaries") do
     @test KRegion(lower = (0.0,), upper = (1.0,), k_mesh = (2,)).k_mesh == (2, 1, 1)
     fixture = synthetic_wannierization_fixture()
     @test Base.invokelatest(W._validate_wannierization_config, fixture.config) === nothing
-    for value in (-Inf, NaN, 0.0, -0.5, 0.5, Inf)
+    for value in (-Inf, NaN, -0.5, 0.0, 0.5, Inf)
         algorithm = InternalSolverFixture.replace_group(
             fixture.config.solver.acceleration,
-            (; u_max_geodesic_step = value),
+            (; disentanglement_objective_tolerance = value),
         )
         config = modified_wannierization_config(fixture.config; acceleration = algorithm)
-        if value > 0
+        if isfinite(value) && value >= 0.0
             @test Base.invokelatest(W._validate_wannierization_config, config) === nothing
         else
             @test_throws ArgumentError Base.invokelatest(W._validate_wannierization_config, config)
@@ -178,10 +175,11 @@ case!("updated_reference_constructor_fields") do
     )
     documented = [m.captures[1] for m in eachmatch(r"\| `[^`]+` \| `([^`]+)` \|", text)]
     expected = [
-        "$group.$field" for (group, type) in groups for field in fieldnames(type) if
-        field ∉ (:acceleration, :smv_fletcher_reeves_two_stage_audit_manifest)
+        "$group.$field" for (group, type) in groups for
+        field in fieldnames(type) if field ∉ (:acceleration,)
     ]
     @test documented == expected
     @test !occursin("| `smv_fletcher_reeves_two_stage_audit_manifest`", text)
+    @test !occursin("| `smv_fletcher_reeves_two_stage_audit_thresholds`", text)
 end
 end

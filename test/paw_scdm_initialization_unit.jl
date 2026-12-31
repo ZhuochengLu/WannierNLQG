@@ -188,15 +188,6 @@ end
     @test q_error isa ArgumentError
     @test occursin("Q dimensions differ", sprint(showerror, q_error))
 
-    transported = ComplexF64[1.0+1.0e-9 0.0; 0.0 1.0-2.0e-9; 0.0 1.0e-10]
-    repaired = PAW_SCDM_W._repair_expanded_frozen_frame(transported, [1, 2, 3], [1], 1.0e-10)
-    @test repaired !== nothing
-    repaired_frame = something(repaired)
-    @test maximum(abs, repaired_frame' * repaired_frame - I) <= 2.0e-15
-    @test norm(repaired_frame * conj.(@view(repaired_frame[1, :])) - ComplexF64[1, 0, 0]) <= 2.0e-15
-    @test PAW_SCDM_W._repair_expanded_frozen_frame(transported, [1, 2, 3], [1], 1.0e-10) ==
-          repaired_frame
-
     frames = reshape(ComplexF64[1, 0, 1, 0], 2, 1, 2)
     projectors_field = zeros(ComplexF64, 2, 2, 2)
     projectors_field[1, 1, :] .= 1.0
@@ -281,7 +272,7 @@ end
         # The explicit PAW backend supplies the SCDM seed; random is a conflicting selector.
         initialization = :amn,
     )
-    result = PAW_SCDM_W._solve_symmetry_adapted_wannierization(
+    result = PAW_SCDM_W._solve_wannierization_config(
         config,
         fixture.representation,
         fixture.eig,
@@ -304,7 +295,7 @@ end
         authoritative_hamiltonian = PAW_SCDM_W.NativeDFTHamiltonian(),
     )
     @test PAW_SCDM_W._validate_wannierization_config(ordinary_config) === nothing
-    ordinary_result = PAW_SCDM_W._solve_symmetry_adapted_wannierization(
+    ordinary_result = PAW_SCDM_W._solve_wannierization_config(
         ordinary_config,
         fixture.representation,
         fixture.eig,
@@ -391,10 +382,7 @@ end kpoints
             )
         end
     end
-    different_definition = Base.invokelatest(
-        extension._star_authoritative_hamiltonian_definition,
-        PAW_SCDM_W.SymmetrizedDFTHamiltonian(),
-    )
+    different_definition = authority_definition * "-different"
     for variant in (:missing, :empty, :sentinel, :different, :old_key_only)
         changed_identity = copy(artifact.source_identity)
         if variant in (:missing, :old_key_only)
@@ -405,7 +393,7 @@ end kpoints
             changed_identity["authoritative_hamiltonian_definition"] =
                 variant == :empty ? "" : variant == :sentinel ? "MISSING" : different_definition
         end
-        rejected = PAW_SCDM_W._solve_symmetry_adapted_wannierization(
+        rejected = PAW_SCDM_W._solve_wannierization_config(
             ordinary_config,
             fixture.representation,
             fixture.eig,
@@ -423,7 +411,7 @@ end kpoints
     end
 
     bad_spinor = copied_paw_scdm_artifact(artifact; spinor = true)
-    spinor_result = PAW_SCDM_W._solve_symmetry_adapted_wannierization(
+    spinor_result = PAW_SCDM_W._solve_wannierization_config(
         config,
         fixture.representation,
         fixture.eig,
@@ -437,7 +425,7 @@ end kpoints
         artifact;
         kpoints_fractional = artifact.kpoints_fractional .+ 1.0e-4,
     )
-    kpoint_result = PAW_SCDM_W._solve_symmetry_adapted_wannierization(
+    kpoint_result = PAW_SCDM_W._solve_wannierization_config(
         config,
         fixture.representation,
         fixture.eig,
@@ -452,7 +440,7 @@ end kpoints
         authoritative_hamiltonian = "symmetrized_dft_hamiltonian",
         authoritative_hamiltonian_definition = different_definition,
     )
-    authority_result = PAW_SCDM_W._solve_symmetry_adapted_wannierization(
+    authority_result = PAW_SCDM_W._solve_wannierization_config(
         config,
         fixture.representation,
         fixture.eig,
@@ -464,7 +452,7 @@ end kpoints
 
     bad_projectors = copy(artifact.projectors)
     bad_projectors[1, 1, 1] += 1.0e-3
-    projector_result = PAW_SCDM_W._solve_symmetry_adapted_wannierization(
+    projector_result = PAW_SCDM_W._solve_wannierization_config(
         config,
         fixture.representation,
         fixture.eig,

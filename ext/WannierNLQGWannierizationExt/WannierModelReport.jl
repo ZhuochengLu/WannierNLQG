@@ -34,6 +34,23 @@ function _model_report_value(value)
             string(k)=>_model_report_value(v) for (k, v) in value if _model_report_key(string(k))
         )
     end
+    type_name = nameof(typeof(value))
+    if type_name in (
+        :ProjectabilityDisentanglementInitialization,
+        :PAWSCDMInitialization,
+        :AMNExactFrozenInitialization,
+    )
+        kind =
+            type_name == :ProjectabilityDisentanglementInitialization ?
+            "projectability_disentanglement" :
+            type_name == :PAWSCDMInitialization ? "paw_scdm" : "amn_exact_frozen"
+        fields = Dict{String, Any}(
+            String(k) => _model_report_value(getfield(value, k)) for
+            k in fieldnames(typeof(value)) if _model_report_key(String(k))
+        )
+        fields["kind"] = kind
+        return fields
+    end
     return Dict(
         String(k)=>_model_report_value(getfield(value, k)) for
         k in fieldnames(typeof(value)) if _model_report_key(String(k))
@@ -266,6 +283,17 @@ function _wannier_model_report(
             get(result.input_summary, "final_tb_checked_operation_count", ""),
         ),
         "reason"=>_model_warning_text(q.reason),
+        "tier1_strict_status"=>q.overall,
+        "tier"=>q.tb_symmetry_tier,
+        "tier2_calibrated_status"=>q.tier2_calibrated_overall,
+        "tier2_calibrated_reason"=>_model_warning_text(q.tier2_calibrated_reason),
+        "tier2_frame_pregate_status"=>q.tier2_frame_pregate_status,
+        "tier2_reference_window"=>q.tier2_reference_window_definition,
+        "tier2_reference_band_count_range"=>q.tier2_reference_band_count_range,
+        "upstream_dft_star_floor_ev"=>_model_report_value(q.upstream_dft_star_floor_ev),
+        "upstream_paw_commutator_floor_ev"=>_model_report_value(q.upstream_paw_commutator_floor_ev),
+        "tier2_kstar_threshold_ev"=>_model_report_value(q.tier2_kstar_threshold_ev),
+        "tier2_h_cov_rel_threshold"=>_model_report_value(q.tier2_h_cov_rel_threshold),
         "metrics"=>requested ? [_model_report_value(m) for m in q.metrics] : Any[],
     )
     final=Dict{String, Any}(
@@ -291,6 +319,16 @@ function _wannier_model_report(
         if last.diagnostics!==nothing
             final["omega_i_angstrom2"]=last.diagnostics.omega_i
             final["omega_tilde_angstrom2"]=last.spread_total-last.diagnostics.omega_i
+        end
+    end
+    if get(result.input_summary, "window_sewing_cleaned", "") == "true"
+        for key in (
+            "window_sewing_cleaned",
+            "window_sewing_max_raw_unitarity_error",
+            "window_sewing_max_cross_leakage",
+            "window_sewing_max_cleaned_unitarity_error",
+        )
+            haskey(result.input_summary, key) && (final[key] = result.input_summary[key])
         end
     end
     return Dict{String, Any}(
@@ -350,6 +388,7 @@ function _open_wannierization_log(
     representation;
     compatibility,
     restart::Bool,
+    pdwf_resolved = nothing,
 )
     mkpath(dirname(path));
     io=open(path, restart ? "a" : "w")
@@ -360,6 +399,9 @@ function _open_wannierization_log(
         repeat('=', 104),
         "\n\n[INPUT]",
     )
+    frozen_window_display =
+        config.input.frozen_min_ev > config.input.frozen_max_ev ? "NONE" :
+        (config.input.frozen_min_ev, config.input.frozen_max_ev)
     for (key, value) in (
         ("wanniernlqg_version", Base.pkgversion(WannierNLQG)),
         ("execution_mode", restart ? "restart" : "fresh"),
@@ -373,12 +415,35 @@ function _open_wannierization_log(
         ("num_input_bands", size(representation.energies_ev, 1)),
         ("num_wannier", config.input.num_wannier),
         ("outer_window_ev", (config.input.outer_min_ev, config.input.outer_max_ev)),
-        ("frozen_window_ev", (config.input.frozen_min_ev, config.input.frozen_max_ev)),
+        ("frozen_window_ev", frozen_window_display),
         ("energy_unit", "eV"),
         ("length_unit", "Angstrom"),
         ("spread_unit", "Angstrom^2"),
     )
         _write_model_report_field(io, key, value)
+    end
+    if config.input.dis_proj_auto ||
+       config.input.dis_proj_min !== nothing ||
+       config.input.dis_proj_max !== nothing
+        resolved_min =
+            pdwf_resolved !== nothing && hasproperty(pdwf_resolved, :resolution) ?
+            pdwf_resolved.resolution.dis_proj_min : config.input.dis_proj_min
+        resolved_max =
+            pdwf_resolved !== nothing && hasproperty(pdwf_resolved, :resolution) ?
+            pdwf_resolved.resolution.dis_proj_max : config.input.dis_proj_max
+        min_display =
+            resolved_min === nothing ? "NONE" :
+            config.input.dis_proj_auto ? "$(resolved_min) (auto)" : resolved_min
+        max_display =
+            resolved_max === nothing ? "NONE" :
+            config.input.dis_proj_auto ? "$(resolved_max) (auto)" : resolved_max
+        for (key, value) in (
+            ("dis_proj_auto", config.input.dis_proj_auto),
+            ("dis_proj_min", min_display),
+            ("dis_proj_max", max_display),
+        )
+            _write_model_report_field(io, key, value)
+        end
     end
     println(io, "\n[SOLVER CONFIGURATION]")
     for (key, value) in (
@@ -528,13 +593,32 @@ function _write_wannierization_final(
     if config.output.final_tb_symmetry_report_enabled===true
         println(io, "\n[TB SYMMETRY]")
         tb=report["validation"]["tb_symmetry"]
-        for key in ("performed", "complete", "scope", "reason")
-            ;
+        for key in (
+            "performed",
+            "complete",
+            "scope",
+            "tier1_strict_status",
+            "tier",
+            "tier2_calibrated_status",
+            "tier2_calibrated_reason",
+            "tier2_frame_pregate_status",
+            "tier2_reference_window",
+            "tier2_reference_band_count_range",
+            "reason",
+        )
             _write_model_report_field(
                 io,
                 key,
                 key=="reason" ? _model_tb_display_reason(tb[key]) : tb[key],
-            );
+            )
+        end
+        for key in (
+            "upstream_dft_star_floor_ev",
+            "upstream_paw_commutator_floor_ev",
+            "tier2_kstar_threshold_ev",
+            "tier2_h_cov_rel_threshold",
+        )
+            tb[key]===nothing || _write_model_report_field(io, key, tb[key])
         end
         tb["operation_count"]===nothing ||
             _write_model_report_field(io, "operation_count", tb["operation_count"])

@@ -110,13 +110,19 @@ end
 end
 
 @testset "spectral domain rejects small gaps and invalid threshold" begin
-    @test_throws ArgumentError M.geometry_isolated_spectrum_minimum_gap([0.0, 1e-5], 0.002)
-    @test_throws ArgumentError M.geometry_isolated_spectrum_minimum_gap([0.0, 0.0], 0.0)
+    @test_throws M.ScientificDomainDegeneracyError M.geometry_isolated_spectrum_minimum_gap(
+        [0.0, 1e-5],
+        0.002,
+    )
+    @test_throws M.ScientificDomainDegeneracyError M.geometry_isolated_spectrum_minimum_gap(
+        [0.0, 0.0],
+        0.0,
+    )
     @test_throws ArgumentError M.geometry_isolated_spectrum_minimum_gap([0.0, NaN], 0.002)
     @test_throws ArgumentError M.geometry_isolated_spectrum_minimum_gap([0.0, 1.0], -1.0)
     tiny=model(Matrix{Float64}(I, 3, 3));
     tiny.hamiltonian_r .*= 1e-5
-    @test_throws ArgumentError local_values(
+    @test_throws M.ScientificDomainDegeneracyError local_values(
         tiny,
         [0.173, 0.287, 0.319],
         C.CONVENTION_II;

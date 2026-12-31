@@ -256,6 +256,9 @@ end
                     physics = physics,
                     observable = KSliceSelection(
                         component = quantity == "orbital_magnetization" ? TensorComponent(3) :
+                                    quantity in ("SHCK", "ACSHCK", "BCDCK") ?
+                                    TensorComponent(1, 2, 3) :
+                                    quantity == "BCQCK" ? TensorComponent(1, 2, 3, 1) :
                                     TensorComponent(1, 2),
                         bands = BandSelection(),
                     ),
@@ -291,6 +294,80 @@ end
         end
         @test exception isa ArgumentError
         @test occursin(code, sprint(showerror, exception))
+    end
+
+    # Exercise the public lowering and the effective-config check independently.
+    for (label, parameters, code) in (
+        (
+            "SHCK",
+            SpinHallParameters(fermi_energies = [0.0], temperature = 300.0),
+            "SPIN_HALL_KSLICE_REQUIRES_SINGLE_FERMI_ENERGY",
+        ),
+        (
+            "ACSHCK",
+            ACSpinHallParameters(
+                photon_energies = [0.1],
+                fermi_energy = 0.0,
+                temperature = 300.0,
+                broadening_ev = 0.05,
+            ),
+            "AC_SPIN_HALL_KSLICE_REQUIRES_SINGLE_PHOTON_ENERGY",
+        ),
+        (
+            "AHCK",
+            IntrinsicHallParameters(fermi_energies = [0.0]),
+            "INTRINSIC_HALL_KSLICE_REQUIRES_SINGLE_FERMI_ENERGY",
+        ),
+        (
+            "LORK",
+            LinearOpticalResponseParameters(
+                photon_energies = [0.1],
+                fermi_energy = 0.0,
+                temperature = 300.0,
+                relaxation = FV_RATES,
+            ),
+            "LINEAR_OPTICAL_KSLICE_REQUIRES_SINGLE_PHOTON_ENERGY",
+        ),
+        (
+            "BCDCK",
+            BerryMultipoleParameters(
+                fermi_energies = [0.0],
+                temperature = 300.0,
+                relaxation_time_fs = 7.0,
+            ),
+            "BERRY_MULTIPOLE_KSLICE_REQUIRES_SINGLE_FERMI_ENERGY",
+        ),
+        (
+            "BCQCK",
+            BerryMultipoleParameters(
+                fermi_energies = [0.0],
+                temperature = 300.0,
+                relaxation_time_fs = 7.0,
+            ),
+            "BERRY_MULTIPOLE_KSLICE_REQUIRES_SINGLE_FERMI_ENERGY",
+        ),
+    )
+        cfg = slice_cfg(label, parameters)
+        effective = only(WannierNLQG.Runtime.compile_task_configs(cfg))
+        axis = label in ("LORK", "ACSHCK") ? :photon_energies : :fermi_energies
+        push!(getproperty(parameters, axis), 0.2)
+        compile_err = try
+            WannierNLQG.Runtime.compile_task_configs(slice_cfg(label, parameters))
+            nothing
+        catch err
+            err
+        end
+        @test compile_err isa ArgumentError
+        @test startswith(compile_err.msg, code)
+        push!(getproperty(effective, axis), 0.2)
+        validate_err = try
+            WannierNLQG.Runtime.validate_config(effective)
+            nothing
+        catch err
+            err
+        end
+        @test validate_err isa ArgumentError
+        @test startswith(validate_err.msg, code)
     end
 
     output = joinpath(root, "readback")

@@ -27,8 +27,8 @@ config = W.WannierizationConfig(
 | --- | --- |
 | `input` | Wavefunction and matrix-element sources, representations, band windows, target dimension, symmetry tolerances, compatibility policy, construction policy, gauge backend, and Hamiltonian authority. |
 | `solver` | Initialization, stage controls, numerical thresholds, parallel mode, and deterministic seed. Internal optimization constants are not user settings. |
-| `checkpoint` | Restart input, checkpoint output/cadence, recovery mode, and storage/reference settings. |
-| `runtime` | Print cadence, detailed progress, and the cold-path iteration observer. |
+| `checkpoint` | Terminal checkpoint output (`checkpoint_hdf5`), storage/reference settings, and retired restart/recovery/dump fields (default `num_dump_cycles = 0`; `restart_hdf5`, `recovery = :export`, and `num_dump_cycles > 0` are rejected by the active fast-engine construction path). |
+| `runtime` | Print cadence, detailed progress, and the iteration observer field (non-`nothing` `iteration_observer` is rejected by the active fast-engine construction path). |
 | `output` | Band-representation, TB, SPN, uIu, uHu, sIu, and sHu outputs; formats, provenance paths, and export qualification tolerances. |
 
 The complete leaf-field definitions and mode-specific requirements are in the
@@ -40,9 +40,10 @@ configuration or workflow preflight boundary.
 This table lists the expert Julia constructor fields. Nested algorithm and
 threshold objects retain their own constructor contracts; this table does not
 make every Julia object directly expressible in TOML. `acceleration` is internal
-and is rejected by public solver input. The unused
-`smv_fletcher_reeves_two_stage_audit_manifest` solver input is also rejected;
-explicit development audits use their independent API. Historical checkpoint
+and is rejected by public solver input. The retired
+`smv_fletcher_reeves_two_stage_audit_manifest` and
+`smv_fletcher_reeves_two_stage_audit_thresholds` solver inputs were removed and
+are rejected as unknown solver settings. Historical checkpoint
 storage remains readable.
 
 | Leaf name | Qualified Julia field |
@@ -77,7 +78,9 @@ storage remains readable.
 | `preparation_execution` | `input.preparation_execution` |
 | `geometry` | `input.geometry` |
 | `operation_indices` | `input.operation_indices` |
-| `smv_fletcher_reeves_two_stage_audit_thresholds` | `solver.smv_fletcher_reeves_two_stage_audit_thresholds` |
+| `dis_proj_min` | `input.dis_proj_min` |
+| `dis_proj_max` | `input.dis_proj_max` |
+| `dis_proj_auto` | `input.dis_proj_auto` |
 | `initialization` | `solver.initialization` |
 | `z_mix_ratio` | `solver.z_mix_ratio` |
 | `u_mix_ratio` | `solver.u_mix_ratio` |
@@ -142,8 +145,10 @@ settings in an existing calculation. Former `max_iterations`,
 `convergence_tolerance`, `convergence_window`, and `localize` inputs are not
 aliases. The iteration budgets are `dis_num_iter` and `num_iter`.
 
-Normalized TOML uses `[checkpoint]` for `restart_hdf5`, `recovery`, `storage`,
-and `reference_root`; `checkpoint_hdf5` and `num_dump_cycles` are in `[output]`.
+Normalized TOML uses `[checkpoint]` for `storage` and `reference_root` (the
+retired `restart_hdf5` and `recovery = "export"` inputs are rejected by the active
+fast-engine construction path); `checkpoint_hdf5` and `num_dump_cycles` (default `0`,
+terminal-only persistence) are in `[output]`.
 The output table also accepts `num_print_cycles` and `detailed_progress` for
 runtime reporting. In Julia these remain in their owning groups above.
 `iteration_observer` is a Julia callback, not a TOML value. See the

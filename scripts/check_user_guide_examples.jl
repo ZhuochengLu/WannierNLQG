@@ -2,7 +2,7 @@ using WannierNLQG
 
 const ROOT = normpath(joinpath(@__DIR__, ".."))
 const EXAMPLE_ROOT = joinpath(ROOT, "examples", "tasks")
-const EXPECTED_TASK_COUNT = 63
+const EXPECTED_TASK_COUNT = 67
 const CURRENT_QUANTITIES = Set((
     :shift_current,
     :second_harmonic_generation,
@@ -67,6 +67,8 @@ function audit_guides(definitions)
         "GeometryParameters",
         "IntrinsicHallParameters",
         "BerryMultipoleParameters",
+        "SpinHallParameters",
+        "ACSpinHallParameters",
         "BandParameters",
         "Numerics",
         "Numerics",
@@ -212,6 +214,15 @@ function audit_examples(definitions)
                         last(energies) == 4.0 : only(energies) == 1.0,
                     "optical energy preset values changed",
                 )
+            elseif quantity in (:spin_hall_conductivity, :ac_spin_hall_conductivity)
+                expected_type =
+                    quantity == :spin_hall_conductivity ? WannierNLQG.SpinHallParameters :
+                    WannierNLQG.ACSpinHallParameters
+                audit_check(task.physics isa expected_type, "spin Hall physics type mismatch")
+                audit_check(
+                    task.physics.input_semantics == :complete_spin_velocity,
+                    "spin Hall synthetic example must select complete_spin_velocity",
+                )
             else
                 audit_check(
                     task.physics isa WannierNLQG.GeometryParameters,
@@ -254,7 +265,7 @@ function main()
     audit_check(length(definitions) == EXPECTED_TASK_COUNT, "task registry count changed")
     audit_guides(definitions)
     audit_examples(definitions)
-    println("USER_GUIDE_EXAMPLE_AUDIT_OK tasks=63 integral=22 kslice=40 kpath=1 grouped_api=true")
+    println("USER_GUIDE_EXAMPLE_AUDIT_OK tasks=67 integral=24 kslice=42 kpath=1 grouped_api=true")
     return nothing
 end
 

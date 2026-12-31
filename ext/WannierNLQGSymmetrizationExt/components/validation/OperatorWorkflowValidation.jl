@@ -206,19 +206,204 @@ function _configured_operator_families(config::SymmetrizationConfig)
     )
 end
 
-# Reject output collisions and existing outputs before scientific input is read.
-function _validate_output_paths(config::SymmetrizationConfig, input_paths, output_paths)
-    normalized_outputs = [path for path in output_paths if path !== nothing]
-    length(unique(normalized_outputs)) == length(normalized_outputs) ||
-        throw(ArgumentError("configured output paths must be distinct"))
-    any(path -> path in input_paths, normalized_outputs) &&
-        throw(ArgumentError("an output path must not overwrite a scientific input"))
-    if !config.overwrite
-        for path in normalized_outputs
-            ispath(path) && throw(ArgumentError("refusing to overwrite output: $(path)"))
+# Resolve the nearest existing ancestor directory and remaining prospective tail components
+# using POSIX symlink-before-'..' traversal (never pre-collapsing '..' before realpath).
+function _existing_ancestor_and_tail(path::AbstractString)
+    raw = String(path)
+    isempty(raw) && throw(ArgumentError("path must not be empty"))
+    unfolded = isabspath(raw) ? raw : joinpath(pwd(), raw)
+    ispath(unfolded) && return realpath(unfolded), String[]
+    parts = splitpath(unfolded)
+    isempty(parts) && throw(ArgumentError("path must not be empty"))
+    cursor = parts[1]
+    ispath(cursor) && (cursor = realpath(cursor))
+    tail = String[]
+    for idx in 2:length(parts)
+        comp = parts[idx]
+        if comp == "." || isempty(comp)
+            continue
+        elseif comp == ".."
+            isempty(tail) || throw(
+                ArgumentError(
+                    "path contains parent traversal '..' after non-existent directory: $(path)",
+                ),
+            )
+            isdir(cursor) ||
+                throw(ArgumentError("path traverses '..' through non-directory path: $(path)"))
+            cursor = realpath(dirname(cursor))
+        elseif isempty(tail)
+            candidate = joinpath(cursor, comp)
+            if ispath(candidate)
+                cursor = realpath(candidate)
+            elseif islink(candidate)
+                idx == length(parts) ||
+                    throw(ArgumentError("path traverses broken symbolic link: $(path)"))
+                push!(tail, comp)
+            else
+                push!(tail, comp)
+            end
+        else
+            push!(tail, comp)
+        end
+    end
+    return cursor, tail
+end
+
+# Canonicalize an existing or prospective path through the nearest existing ancestor directory.
+function _canonical_path_for_identity(path::AbstractString)
+    resolved_base, tail = _existing_ancestor_and_tail(path)
+    return isempty(tail) ? resolved_base : joinpath(resolved_base, tail...)
+end
+
+# Fold one prospective path component for Unicode-aware case/compatibility equivalence on case-insensitive volumes.
+function _fold_case_insensitive_component(comp::AbstractString)
+    return Base.Unicode.normalize(String(comp); casefold = true, compat = true)
+end
+
+# Probe read-only whether an existing directory resides on a case-insensitive filesystem.
+function _directory_is_case_insensitive(dir::AbstractString)
+    cursor = isdir(dir) ? realpath(dir) : dirname(_canonical_path_for_identity(dir))
+    while isdir(cursor)
+        name = basename(cursor)
+        parent = dirname(cursor)
+        if !isempty(name) && parent != cursor
+            flipped = lowercase(name) == name ? uppercase(name) : lowercase(name)
+            if flipped != name
+                alt = joinpath(parent, flipped)
+                if ispath(alt)
+                    st_a = stat(cursor)
+                    st_b = stat(alt)
+                    return st_a.device == st_b.device && st_a.inode == st_b.inode && st_a.inode != 0
+                end
+                return false
+            end
+        end
+        parent == cursor && break
+        cursor = parent
+    end
+    return Sys.iswindows()
+end
+
+# Normalize prospective path components for filesystem-aware comparison (including Unicode-aware case-insensitive volumes).
+function _prospective_identity_parts(path::AbstractString)
+    base, tail = _existing_ancestor_and_tail(path)
+    parts = splitpath(base)
+    if !isempty(tail)
+        base_dir = isdir(base) ? base : dirname(base)
+        ci = _directory_is_case_insensitive(base_dir)
+        for comp in tail
+            push!(parts, ci ? _fold_case_insensitive_component(comp) : comp)
+        end
+    end
+    return parts
+end
+
+# Return true when ancestor_path is the same target as or a parent directory of descendant_path.
+function _path_is_ancestor_or_same(ancestor_path::AbstractString, descendant_path::AbstractString)
+    anc = _prospective_identity_parts(ancestor_path)
+    desc = _prospective_identity_parts(descendant_path)
+    length(anc) <= length(desc) || return false
+    if anc == desc[1:length(anc)]
+        return true
+    end
+    # Also check Unicode case/compatibility-folded equality when the common existing root is case-insensitive.
+    base_a, _ = _existing_ancestor_and_tail(ancestor_path)
+    dir_a = isdir(base_a) ? base_a : dirname(base_a)
+    if _directory_is_case_insensitive(dir_a)
+        return _fold_case_insensitive_component.(anc) ==
+               _fold_case_insensitive_component.(desc[1:length(anc)])
+    end
+    return false
+end
+
+# Compare two paths by POSIX canonical identity, Unicode-aware case-insensitive prospective identity, and OS file identity (device, inode).
+function _same_filesystem_target(path_a::AbstractString, path_b::AbstractString)
+    canon_a = _canonical_path_for_identity(path_a)
+    canon_b = _canonical_path_for_identity(path_b)
+    canon_a == canon_b && return true
+    if ispath(canon_a) && ispath(canon_b)
+        st_a = stat(canon_a)
+        st_b = stat(canon_b)
+        if st_a.device == st_b.device && st_a.inode == st_b.inode && st_a.inode != 0
+            return true
+        end
+    end
+    parts_a = _prospective_identity_parts(canon_a)
+    parts_b = _prospective_identity_parts(canon_b)
+    parts_a == parts_b && return true
+    if length(parts_a) == length(parts_b) &&
+       _fold_case_insensitive_component.(parts_a) == _fold_case_insensitive_component.(parts_b)
+        base_a, _ = _existing_ancestor_and_tail(canon_a)
+        base_b, _ = _existing_ancestor_and_tail(canon_b)
+        dir_a = isdir(base_a) ? base_a : dirname(base_a)
+        dir_b = isdir(base_b) ? base_b : dirname(base_b)
+        if _directory_is_case_insensitive(dir_a) && _directory_is_case_insensitive(dir_b)
+            return true
+        end
+    end
+    return false
+end
+
+# Reject non-regular/directory outputs, ancestor collisions, output-output collisions, and output-input aliasing before any file is written.
+function _validate_disjoint_io_paths(input_paths, output_paths; overwrite::Bool = true)
+    bound_inputs =
+        String[_canonical_path_for_identity(String(p)) for p in input_paths if p !== nothing]
+    bound_outputs = String[]
+    for raw in output_paths
+        raw === nothing && continue
+        raw_str = String(raw)
+        if length(raw_str) > 1 &&
+           (endswith(raw_str, '/') || (Sys.iswindows() && endswith(raw_str, '\\')))
+            throw(
+                ArgumentError(
+                    "output path must be a regular file destination, not a directory path: $(raw_str)",
+                ),
+            )
+        end
+        push!(bound_outputs, _canonical_path_for_identity(raw_str))
+    end
+    for out_path in bound_outputs
+        if isdir(out_path)
+            throw(ArgumentError("output path must not be an existing directory: $(out_path)"))
+        end
+        if ispath(out_path) && !isfile(out_path)
+            throw(ArgumentError("output path must be a regular file destination: $(out_path)"))
+        end
+    end
+    for i in eachindex(bound_outputs)
+        for j in (i + 1):length(bound_outputs)
+            if _same_filesystem_target(bound_outputs[i], bound_outputs[j]) ||
+               _path_is_ancestor_or_same(bound_outputs[i], bound_outputs[j]) ||
+               _path_is_ancestor_or_same(bound_outputs[j], bound_outputs[i])
+                throw(ArgumentError("configured output paths must be distinct"))
+            end
+        end
+    end
+    for out_path in bound_outputs
+        for in_path in bound_inputs
+            if _same_filesystem_target(out_path, in_path) ||
+               _path_is_ancestor_or_same(out_path, in_path) ||
+               _path_is_ancestor_or_same(in_path, out_path)
+                throw(
+                    ArgumentError(
+                        "an output path must not overwrite or conflict with a scientific input: $(out_path)",
+                    ),
+                )
+            end
+        end
+    end
+    if !overwrite
+        for out_path in bound_outputs
+            (ispath(out_path) || islink(out_path)) &&
+                throw(ArgumentError("refusing to overwrite output: $(out_path)"))
         end
     end
     return nothing
+end
+
+# Reject output collisions and existing outputs before scientific input is read.
+function _validate_output_paths(config::SymmetrizationConfig, input_paths, output_paths)
+    return _validate_disjoint_io_paths(input_paths, output_paths; overwrite = config.overwrite)
 end
 
 # Validate the complete unified workflow before reading scientific input files.
@@ -264,6 +449,8 @@ function _validate_symmetrization_options(config::SymmetrizationConfig)
     _nonnegative_tolerance(config.covariance_tolerance, "covariance_tolerance")
     _nonnegative_tolerance(config.idempotence_tolerance, "idempotence_tolerance")
     config.cutoff === nothing || _nonnegative_tolerance(config.cutoff, "cutoff")
+    config.response_symmetry_representation_storage in (:inline, :sidecar) ||
+        throw(ArgumentError("response_symmetry_representation_storage must be :inline or :sidecar"))
     _validate_configured_operation_indices(config.operation_indices)
     _validate_magnetic_config(config.magnetic)
 
@@ -294,6 +481,15 @@ function _validate_symmetrization_config(config::SymmetrizationConfig)
         _required_workflow_path(config.report_json_file, "report_json_file")
     end
     checksums = joinpath(dirname(bundle_path), "SHA256SUMS")
+    response_symmetry_path =
+        _optional_workflow_path(config.response_symmetry_file, "response_symmetry_file")
+    response_symmetry_sidecar =
+        if response_symmetry_path !== nothing &&
+           config.response_symmetry_representation_storage == :sidecar
+            _default_wannier_representation_sidecar_path(response_symmetry_path)
+        else
+            nothing
+        end
     needs_checkpoint = !isempty(families.derivative) || !isempty(families.spin)
     needs_eigenvalues_and_overlaps = !isempty(families.derivative) || families.spin_velocity
     chk_path = if needs_checkpoint
@@ -341,7 +537,14 @@ function _validate_symmetrization_config(config::SymmetrizationConfig)
     for path in input_paths
         isfile(path) || throw(ArgumentError("configured scientific input does not exist: $(path)"))
     end
-    output_paths = (output_tb, bundle_path, report, checksums)
+    output_paths = (
+        output_tb,
+        bundle_path,
+        report,
+        checksums,
+        response_symmetry_path,
+        response_symmetry_sidecar,
+    )
     _validate_output_paths(config, input_paths, output_paths)
     return (
         families = families,
@@ -356,6 +559,8 @@ function _validate_symmetrization_config(config::SymmetrizationConfig)
         operator_bundle = bundle_path,
         report = report,
         checksums = checksums,
+        response_symmetry = response_symmetry_path,
+        response_symmetry_sidecar = response_symmetry_sidecar,
     )
 end
 
@@ -445,6 +650,7 @@ function _build_symmetrization_context(config::SymmetrizationConfig, paths)
     projection = RealSpaceProjectionContext(plan)
     return (
         input = input,
+        structure = structure,
         model = model,
         operations = operations,
         basis = basis,

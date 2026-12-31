@@ -1,5 +1,4 @@
 include(joinpath(@__DIR__, "WannierizationPersistenceTailContracts.jl"))
-include(joinpath(@__DIR__, "WannierizationSealedPersistenceContracts.jl"))
 
 # Decode only wholly numerical progress rows; headers remain separate assertions.
 function persistence_progress_rows(text)
@@ -40,154 +39,6 @@ end
         @test Int(read(HDF5.attributes(handle["raw_diagnostics"])["count"])) == 8
     end
     extension, _ = WANNIERIZATION._load_wannierization_extension!()
-    periodic_config = modified_wannierization_config(
-        fixture.config;
-        stage_controls = WANNIERIZATION.WannierizationStageControls(
-            dis_num_iter = 8,
-            num_iter = 0,
-            dis_conv_tol = 1e-8,
-            dis_conv_window = 1,
-        ),
-        frozen_min_ev = Inf,
-        frozen_max_ev = -Inf,
-        num_dump_cycles = 1,
-        num_print_cycles = 1,
-    )
-    periodic_source = WANNIERIZATION._solve_symmetry_adapted_wannierization(
-        periodic_config,
-        fixture.representation,
-        fixture.eig,
-        fixture.mmn,
-        fixture.plan,
-    )
-    @test periodic_source.restart_state !== nothing
-    periodic_snapshot = (
-        optimizer_phase = :localization,
-        z_seal_class = "NONCONVERGED_RETAINED",
-        disentanglement_convergence = "NONCONVERGED_RETAINED",
-        localization_convergence = "NOT_APPLICABLE",
-        localization_qualification = "NOT_APPLICABLE",
-        model_qualification = "NOT_AVAILABLE",
-        z_steps = 1500,
-        u_steps = 10,
-    )
-    periodic_result = Base.invokelatest(
-        extension.OperatorExport._periodic_result,
-        periodic_snapshot,
-        something(periodic_source.restart_state),
-        periodic_source.history,
-        periodic_source.diagnostics,
-        fixture.representation,
-        periodic_config,
-    )
-    @test periodic_result.input_summary["algorithm_profile"] == "auto"
-    @test periodic_result.input_summary["effective_algorithm_profile"] ==
-          "symmetry_projected_smv_fletcher_reeves_two_stage"
-    @test periodic_result.input_summary["disentanglement_algorithm"] ==
-          "symmetry_projected_smv_fletcher_reeves_two_stage"
-    @test periodic_result.input_summary["localization_algorithm"] ==
-          "symmetry_projected_smv_fletcher_reeves_two_stage"
-    @test periodic_result.input_summary["symmetry_projected_smv_fr_contract"] ==
-          WANNIERIZATION_IMPLEMENTATION.SolverCheckpoint.SYMMETRY_PROJECTED_SMV_FR_CONTRACT
-    @test periodic_result.input_summary["optimizer_phase"] == "localization"
-    @test periodic_result.input_summary["disentanglement_steps"] == "1500"
-    @test periodic_result.input_summary["localization_steps"] == "10"
-    @test periodic_result.input_summary["disentanglement_convergence"] == "NONCONVERGED_RETAINED"
-    @test periodic_result.input_summary["z_seal_class"] == "NONCONVERGED_RETAINED"
-    @test periodic_result.input_summary["wannierization_eligibility_strictly_converged_z_seal"] ==
-          "false"
-    @test periodic_result.input_summary["wannierization_eligibility_execution_eligible"] == "false"
-    @test periodic_result.input_summary["localization_convergence"] == "NOT_APPLICABLE"
-    @test periodic_result.input_summary["localization_qualification"] == "NOT_APPLICABLE"
-    @test periodic_result.input_summary["model_qualification"] == "COMPUTATION_READY"
-    @test periodic_result.input_summary["quality_review_recommended"] == "false"
-    @test !any(
-        diagnostic ->
-            get(diagnostic.context, "gate_result", get(diagnostic.context, "result", "")) == "FAIL",
-        periodic_result.diagnostics,
-    )
-    @test periodic_result.input_summary["wannierization_eligibility_export_eligible"] == "false"
-    @test periodic_result.input_summary["wannierization_eligibility_production_eligible"] == "false"
-    @test periodic_result.input_summary["global_production_eligible"] == "false"
-    diagnostic_stage_summary = Base.invokelatest(
-        extension.OperatorExport._periodic_stage_summary,
-        merge(
-            periodic_snapshot,
-            (
-                localization_convergence = "IN_PROGRESS",
-                localization_qualification = "STANDARD",
-                model_qualification = "AVAILABLE_WITH_QUALITY_WARNINGS",
-            ),
-        ),
-    )
-    @test diagnostic_stage_summary["localization_convergence"] == "IN_PROGRESS"
-    @test diagnostic_stage_summary["localization_qualification"] == "STANDARD"
-    @test diagnostic_stage_summary["model_qualification"] == "AVAILABLE_WITH_QUALITY_WARNINGS"
-    formal_stage_summary = Base.invokelatest(
-        extension.OperatorExport._periodic_stage_summary,
-        merge(
-            periodic_snapshot,
-            (
-                disentanglement_convergence = "CONVERGED",
-                z_seal_class = "CONVERGED",
-                localization_convergence = "IN_PROGRESS",
-                localization_qualification = "FORMAL_CANDIDATE",
-                model_qualification = "FORMAL_CANDIDATE",
-            ),
-        ),
-    )
-    @test formal_stage_summary["disentanglement_convergence"] == "CONVERGED"
-    @test formal_stage_summary["wannierization_eligibility_strictly_converged_z_seal"] == "true"
-    @test formal_stage_summary["wannierization_eligibility_qualification_status"] == "NOT_EVALUATED"
-    @test formal_stage_summary["localization_qualification"] == "FORMAL_CANDIDATE"
-    @test formal_stage_summary["model_qualification"] == "FORMAL_CANDIDATE"
-    @test formal_stage_summary["quality_review_recommended"] == "true"
-    @test formal_stage_summary["wannierization_eligibility_export_eligible"] == "false"
-    structural_failure_stage_summary = Base.invokelatest(
-        extension.OperatorExport._periodic_stage_summary,
-        merge(
-            periodic_snapshot,
-            (
-                disentanglement_convergence = "NONCONVERGED_RETAINED_STRUCTURAL_GATE_FAILED",
-                localization_convergence = "NOT_RUN",
-                localization_qualification = "NOT_RUN",
-                model_qualification = "NOT_RUN/Z_STRUCTURAL_GATE_FAILED",
-                u_steps = 0,
-            ),
-        ),
-    )
-    @test structural_failure_stage_summary["disentanglement_convergence"] ==
-          "NONCONVERGED_RETAINED_STRUCTURAL_GATE_FAILED"
-    @test structural_failure_stage_summary["localization_convergence"] == "NOT_RUN"
-    @test structural_failure_stage_summary["localization_qualification"] == "NOT_RUN"
-    @test structural_failure_stage_summary["model_qualification"] ==
-          "NOT_RUN/Z_STRUCTURAL_GATE_FAILED"
-    @test structural_failure_stage_summary["quality_review_recommended"] == "true"
-    @test structural_failure_stage_summary["localization_steps"] == "0"
-    @test structural_failure_stage_summary["wannierization_eligibility_export_eligible"] == "false"
-    periodic_checkpoint = joinpath(directory, "periodic-profile-checkpoint.h5")
-    WANNIERIZATION.write_wannierization_checkpoint_hdf5(periodic_checkpoint, periodic_result)
-    restored_periodic = WANNIERIZATION.read_wannierization_checkpoint_hdf5(periodic_checkpoint)
-    @test restored_periodic.input_summary["algorithm_profile"] == "auto"
-    @test restored_periodic.input_summary["effective_algorithm_profile"] ==
-          "symmetry_projected_smv_fletcher_reeves_two_stage"
-    @test restored_periodic.input_summary["z_seal_class"] == "NONCONVERGED_RETAINED"
-    @test restored_periodic.input_summary["wannierization_eligibility_strictly_converged_z_seal"] ==
-          "false"
-    @test restored_periodic.input_summary["wannierization_eligibility_execution_eligible"] ==
-          "false"
-    @test restored_periodic.input_summary["quality_review_recommended"] == "false"
-    @test restored_periodic.input_summary["wannierization_eligibility_export_eligible"] == "false"
-    @test restored_periodic.input_summary["global_production_eligible"] == "false"
-    HDF5.h5open(periodic_checkpoint, "r") do handle
-        attributes = HDF5.attributes(handle)
-        @test String(read(attributes["algorithm_profile"])) == "auto"
-        @test String(read(attributes["effective_algorithm_profile"])) ==
-              "symmetry_projected_smv_fletcher_reeves_two_stage"
-        @test String(read(attributes["z_seal_class"])) == "NONCONVERGED_RETAINED"
-        @test !haskey(attributes, "qualified_z_seal")
-        @test !Bool(read(attributes["global_production_eligible"]))
-    end
     representation_metadata = Base.invokelatest(
         WannierNLQG.SymmetryFoundation.read_band_representation_preparation_hdf5,
         representation_file,
@@ -353,12 +204,12 @@ end
     @test shared_identity.symmetry_tolerance_status == :NOT_APPLICABLE
     @test shared_identity.output_hdf5 === nothing
     @test Base.invokelatest(
-        extension.SolverCheckpoint._validate_no_symmetry_identity_representation,
+        extension.RepresentationPreparation.validate_no_symmetry_identity_representation,
         shared_identity.representation,
         1.0e-10,
     ) === nothing
     @test_throws ArgumentError Base.invokelatest(
-        extension.SolverCheckpoint._validate_no_symmetry_identity_representation,
+        extension.RepresentationPreparation.validate_no_symmetry_identity_representation,
         fixture.representation,
         1.0e-10,
     )
@@ -550,29 +401,10 @@ end
     @test restored.restart_state !== nothing
     @test restored.restart_state.frames == result.restart_state.frames
     @test restored.restart_state.optimizer_state.phase == result.restart_state.optimizer_state.phase
-    @test restored.restart_state.optimizer_state.gradient_steps ==
-          result.restart_state.optimizer_state.gradient_steps
-    # This retained checkpoint field still has current writer/reader consumers.
-    @test restored.restart_state.optimizer_state.best_polar_frames ==
-          result.restart_state.optimizer_state.best_polar_frames
     @test restored.restart_state.optimizer_state.disentanglement_objective_history ==
           result.restart_state.optimizer_state.disentanglement_objective_history
     @test restored.restart_state.optimizer_state.localization_objective_history ==
           result.restart_state.optimizer_state.localization_objective_history
-    @test restored.restart_state.optimizer_state.localization_trial_step_scales ==
-          result.restart_state.optimizer_state.localization_trial_step_scales
-    @test restored.restart_state.optimizer_state.localization_trial_objectives ==
-          result.restart_state.optimizer_state.localization_trial_objectives
-    @test restored.restart_state.optimizer_state.localization_trial_directional_derivatives ==
-          result.restart_state.optimizer_state.localization_trial_directional_derivatives
-    @test restored.restart_state.optimizer_state.localization_trial_iterations ==
-          result.restart_state.optimizer_state.localization_trial_iterations
-    @test restored.restart_state.optimizer_state.localization_trial_sweeps ==
-          result.restart_state.optimizer_state.localization_trial_sweeps
-    @test restored.restart_state.optimizer_state.localization_trial_accepted ==
-          result.restart_state.optimizer_state.localization_trial_accepted
-    @test restored.restart_state.optimizer_state.localization_projector_drift_history ==
-          result.restart_state.optimizer_state.localization_projector_drift_history
     @test restored.restart_state.fixed_subspace_projectors ==
           result.restart_state.fixed_subspace_projectors
     @test restored.restart_state.fixed_subspace_frames == result.restart_state.fixed_subspace_frames
@@ -584,87 +416,7 @@ end
         @test String(read(checkpoint_attributes["content_authentication"])) == "NOT_PERFORMED"
         @test !haskey(checkpoint_attributes, "input_sha256")
         @test !haskey(checkpoint_attributes, "config_sha256")
-        original_definition = something(result.restart_state.input_definition)
-        restored_definition = something(restored.restart_state.input_definition)
-        @test original_definition.configuration == restored_definition.configuration
-        @test original_definition.projection_basis == restored_definition.projection_basis
-        for field in (:representation, :overlaps, :initialization)
-            @test WANNIER_IO.validate_scientific_input_definitions_equal(
-                getfield(original_definition, field),
-                getfield(restored_definition, field),
-            ) === nothing
-        end
         @test !Bool(read(checkpoint_attributes["production_eligible"]))
-    end
-    test_wannierization_sealed_persistence(fixture, directory)
-
-    failed_trial_values = fill(ComplexF64(NaN), size(result.v_matrix))
-    failed_trial = WANNIERIZATION.WannierizationResult(
-        WANNIERIZATION.SINGULAR_LOCALIZATION,
-        failed_trial_values,
-        fill(NaN, size(result.wannier_centers_cartesian)),
-        fill(NaN, size(result.spreads_angstrom2)),
-        result.history,
-        [
-            WANNIERIZATION.WannierizationDiagnostic(
-                :FAILED_TRIAL,
-                :error,
-                "non-finite rejected trial",
-            ),
-        ],
-        merge(
-            result.input_summary,
-            Dict(
-                "last_attempted_iteration" => string(result.restart_state.iteration + 1),
-                "last_accepted_iteration" => string(result.restart_state.iteration),
-            ),
-        ),
-        result.wannier_chk,
-        nothing,
-        result.restart_state,
-        WANNIERIZATION.WannierizationArtifacts(),
-    )
-    failed_trial_file = joinpath(directory, "failed-trial-terminal.h5")
-    WANNIERIZATION.write_wannierization_checkpoint_hdf5(failed_trial_file, failed_trial)
-    retained = WANNIERIZATION.read_wannierization_checkpoint_hdf5(failed_trial_file)
-    @test retained.status == WANNIERIZATION.SINGULAR_LOCALIZATION
-    @test retained.v_matrix == result.restart_state.frames
-    @test all(isfinite, retained.v_matrix)
-    @test retained.input_summary["last_attempted_iteration"] ==
-          string(result.restart_state.iteration + 1)
-    @test retained.input_summary["last_accepted_iteration"] ==
-          string(result.restart_state.iteration)
-    @test retained.input_summary["last_persisted_iteration"] ==
-          string(result.restart_state.iteration)
-    for terminal_status in (
-        WANNIERIZATION.COMPLETED,
-        WANNIERIZATION.COMPLETED_WITH_WARNINGS,
-        WANNIERIZATION.MAX_ITERATIONS,
-        WANNIERIZATION.SINGULAR_LOCALIZATION,
-        WANNIERIZATION.LOCALIZATION_FAILED,
-        WANNIERIZATION.IO_FAILURE,
-        WANNIERIZATION.INVALID_INPUT,
-    )
-        terminal = WANNIERIZATION.WannierizationResult(
-            terminal_status,
-            failed_trial.v_matrix,
-            failed_trial.wannier_centers_cartesian,
-            failed_trial.spreads_angstrom2,
-            failed_trial.history,
-            failed_trial.diagnostics,
-            failed_trial.input_summary,
-            failed_trial.wannier_chk,
-            nothing,
-            failed_trial.restart_state,
-            failed_trial.artifacts,
-        )
-        terminal_file = joinpath(directory, "terminal-$(terminal_status).h5")
-        WANNIERIZATION.write_wannierization_checkpoint_hdf5(terminal_file, terminal)
-        restored_terminal = WANNIERIZATION.read_wannierization_checkpoint_hdf5(terminal_file)
-        @test restored_terminal.status == terminal_status
-        @test restored_terminal.v_matrix == result.restart_state.frames
-        @test restored_terminal.input_summary["last_persisted_iteration"] ==
-              string(result.restart_state.iteration)
     end
 
     legacy_checkpoint = joinpath(directory, "checkpoint-schema-1.0-migration-required.h5")
@@ -683,28 +435,15 @@ end
     @test migration_error isa ArgumentError
     @test occursin("CHECKPOINT_SCHEMA_UNSUPPORTED", sprint(showerror, migration_error))
 
-    tampered_file = joinpath(directory, "checkpoint-tampered.h5")
-    cp(checkpoint_file, tampered_file)
-    chmod(tampered_file, 0o600)
-    WANNIERIZATION.adopt_wannierization_checkpoint_hdf5(tampered_file)
-    HDF5.h5open(tampered_file, "r+") do handle
-        group = handle["restart_state/input_definition"]
-        values = read(group["configuration_utf8"])
-        values[1] = 0x00 # Corrupt the actual definition prefix, not a removed digest.
-        write(group["configuration_utf8"], values)
-    end
-    @test_throws ArgumentError WANNIERIZATION.read_wannierization_checkpoint_hdf5(tampered_file)
-    @test_throws ArgumentError WANNIERIZATION.adopt_wannierization_checkpoint_hdf5(tampered_file)
-
     optimizer_tampered = joinpath(directory, "checkpoint-optimizer-tampered.h5")
     cp(checkpoint_file, optimizer_tampered)
     chmod(optimizer_tampered, 0o600)
     WANNIERIZATION.adopt_wannierization_checkpoint_hdf5(optimizer_tampered)
     HDF5.h5open(optimizer_tampered, "r+") do handle
         optimizer_attributes = HDF5.attributes(handle["restart_state/optimizer"])
-        HDF5.delete_attribute(handle["restart_state/optimizer"], "z_mix_ratio")
-        # A changed finite parameter is a new artifact; the prior publication must reject.
-        optimizer_attributes["z_mix_ratio"] = 0.123
+        HDF5.delete_attribute(handle["restart_state/optimizer"], "z_steps")
+        # A changed file invalidates the prior publication receipt.
+        optimizer_attributes["z_steps"] = 999
     end
     @test_throws ArgumentError WANNIERIZATION.read_wannierization_checkpoint_hdf5(
         optimizer_tampered,
@@ -739,41 +478,6 @@ end
         @test Int(read(HDF5.attributes(handle)["last_persisted_iteration"])) ==
               result.restart_state.iteration
     end
-    exact_reference_state = (
-        recursive_localization_overlaps = ones(ComplexF64, 1, 1, 1, 1),
-        recursive_localization_unitaries = ones(ComplexF64, 1, 1, 1),
-        recursive_localization_omega_i = 0.0,
-    )
-    ordinary_rcg_state = (
-        recursive_localization_overlaps = zeros(ComplexF64, 0, 0, 0, 0),
-        recursive_localization_unitaries = zeros(ComplexF64, 0, 0, 0),
-        recursive_localization_omega_i = NaN,
-    )
-    incomplete_reference_state = (
-        recursive_localization_overlaps = ones(ComplexF64, 1, 1, 1, 1),
-        recursive_localization_unitaries = zeros(ComplexF64, 0, 0, 0),
-        recursive_localization_omega_i = 0.0,
-    )
-    @test Base.invokelatest(
-        extension.SolverCheckpoint._checkpoint_cg_iteration_is_valid,
-        exact_reference_state,
-        0,
-    )
-    @test !Base.invokelatest(
-        extension.SolverCheckpoint._checkpoint_cg_iteration_is_valid,
-        ordinary_rcg_state,
-        0,
-    )
-    @test Base.invokelatest(
-        extension.SolverCheckpoint._checkpoint_cg_iteration_is_valid,
-        ordinary_rcg_state,
-        1,
-    )
-    @test_throws ArgumentError Base.invokelatest(
-        extension.SolverCheckpoint._checkpoint_cg_iteration_is_valid,
-        incomplete_reference_state,
-        0,
-    )
 
     construction_diagnostics = Dict{String, Any}()
     model = WANNIERIZATION.build_wannier_tight_binding_model(
@@ -1170,35 +874,6 @@ end
     @test !occursin("Omega (A^2)", disentanglement_text)
     @test !occursin("Per-Wannier-state spreading", disentanglement_text)
 
-    boundary_io = IOBuffer()
-    # Current stage boundaries publish the accepted checkpoint as well as
-    # the log. Reuse the complete periodic fixture and real accepted state;
-    # a log-only snapshot with `nothing` state is no longer this contract.
-    boundary_snapshot = merge(disentanglement_snapshot, periodic_snapshot)
-    boundary_paths =
-        merge(paths, (checkpoint = joinpath(directory, "stage-boundary.wannierization.h5"),))
-    boundary_observer = Base.invokelatest(
-        extension.OperatorExport._wannierization_observer,
-        periodic_config,
-        fixture.representation,
-        boundary_paths,
-        boundary_io,
-    )
-    Base.invokelatest(
-        boundary_observer,
-        boundary_snapshot,
-        something(periodic_source.restart_state),
-        periodic_source.history,
-        periodic_source.diagnostics,
-    )
-    boundary_saved = WANNIERIZATION.read_wannierization_checkpoint_hdf5(boundary_paths.checkpoint)
-    @test boundary_saved.v_matrix == periodic_source.restart_state.frames
-    @test boundary_saved.input_summary["disentanglement_steps"] == "1500"
-    @test boundary_saved.input_summary["localization_steps"] == "10"
-    boundary_text = String(take!(boundary_io))
-    @test length(findall("[DISENTANGLEMENT]", boundary_text)) == 1
-    @test !occursin("[ITERATION", boundary_text)
-
     localization_io = IOBuffer()
     localization_snapshot = merge(
         snapshot,
@@ -1363,7 +1038,7 @@ end
             dis_conv_window = 1,
         ),
     )
-    result = WANNIERIZATION._solve_symmetry_adapted_wannierization(
+    result = WANNIERIZATION._solve_wannierization_config(
         nonlocalizing_config,
         fixture.representation,
         fixture.eig,

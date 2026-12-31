@@ -10,7 +10,8 @@ WannierNLQG.IO.write_wannier_tb(model, spectral_test_model())
         convention in ("Convention_I", "Convention_II"),
         slice in (false, true),
         q in ("linear_transport", "linear_optical_response", "orbital_magnetization"),
-        method in ("Conventional", "Projector")
+        method in ("Conventional", "Projector"),
+        photon in (slice && q == "linear_optical_response" ? (0.0, 0.2) : (0.0,))
 
         sampling=slice ?
                  KSlice(
@@ -37,7 +38,7 @@ WannierNLQG.IO.write_wannier_tb(model, spectral_test_model())
             fermi_energy = 0.13,
             temperature = 300.0,
             relaxation = rates,
-            photon_energies = [0.0, 0.2],
+            photon_energies = slice ? [photon] : [0.0, 0.2],
         )
         observable=slice ?
                    KSliceSelection(
@@ -83,7 +84,7 @@ WannierNLQG.IO.write_wannier_tb(model, spectral_test_model())
             basename(path)=>spectral_test_table(path) for
             path in result.outputs if endswith(path, ".dat")
         )
-        named_records[(backend, convention, slice, method, q)]=tables
+        named_records[(backend, convention, slice, method, q, photon)]=tables
         if q=="linear_optical_response"
             metadata=only(
                 filter(path -> endswith(path, "spectral_response_metadata.txt"), result.outputs),
@@ -93,17 +94,25 @@ WannierNLQG.IO.write_wannier_tb(model, spectral_test_model())
                 read(metadata, String),
             )
             for term in ("drude", "quantum_metric", "berry_curvature", "total")
-                suffix=slice ? "_integrand" : ""
-                @test haskey(
-                    tables,
-                    "linear_optical_response_$(term)"*(slice ? "_E00001" : "")*".dat",
-                )
-                term=="total" && !slice && continue
-                @test haskey(tables, "model_dielectric_increment_$(term)$(suffix)_E00002.dat")
+                @test haskey(tables, "linear_optical_response_$(term).dat")
+                if slice
+                    @test haskey(tables, "model_dielectric_increment_$(term)_integrand.dat") ==
+                          (photon > 0)
+                elseif term != "total"
+                    @test haskey(tables, "model_dielectric_increment_$(term)_E00002.dat")
+                end
             end
-            !slice && @test haskey(tables, "model_dielectric_tensor_E00002.dat")
+            if slice
+                @test length(tables) == (photon > 0 ? 8 : 4)
+                for path in result.outputs
+                    endswith(path, ".dat") || continue
+                    @test "# photon_energy_ev=$photon" in readlines(path)
+                end
+            else
+                @test haskey(tables, "model_dielectric_tensor_E00002.dat")
+            end
         end
-        key=(slice, q)
+        key=(slice, q, photon)
         if haskey(records, key)
             @test keys(tables)==keys(records[key])
             for name in keys(tables)
@@ -118,12 +127,12 @@ WannierNLQG.IO.write_wannier_tb(model, spectral_test_model())
         slice in (false, true),
         method in ("Conventional", "Projector")
 
-        dc=named_records[(backend, convention, slice, method, "linear_transport")]
-        optical=named_records[(backend, convention, slice, method, "linear_optical_response")]
+        dc=named_records[(backend, convention, slice, method, "linear_transport", 0.0)]
+        optical=named_records[(backend, convention, slice, method, "linear_optical_response", 0.0)]
         columns=slice ? (4:5) : (2:19)
         for term in ("drude", "quantum_metric", "berry_curvature", "total")
             dc_table=dc["linear_transport_$(term).dat"]
-            optical_table=optical["linear_optical_response_$(term)" * (slice ? "_E00001" : "") * ".dat"]
+            optical_table=optical["linear_optical_response_$(term).dat"]
             !slice && @test iszero(optical_table[1, 1])
             @test isapprox(
                 slice ? optical_table[:, columns] : optical_table[1:1, columns],
@@ -132,10 +141,20 @@ WannierNLQG.IO.write_wannier_tb(model, spectral_test_model())
                 atol = 2e-8,
             )
             if slice || term!="total"
-                positive=slice ? optical["linear_optical_response_$(term)_E00002.dat"] :
-                         optical_table[2:2, :]
-                suffix=slice ? "_integrand" : ""
-                dielectric=optical["model_dielectric_increment_$(term)$(suffix)_E00002.dat"]
+                finite =
+                    slice ?
+                    named_records[(
+                        backend,
+                        convention,
+                        slice,
+                        method,
+                        "linear_optical_response",
+                        0.2,
+                    )] : optical
+                positive =
+                    slice ? finite["linear_optical_response_$(term).dat"] : optical_table[2:2, :]
+                suffix = slice ? "_integrand" : "_E00002"
+                dielectric = finite["model_dielectric_increment_$(term)$(suffix).dat"]
                 factor=im/(
                     WannierNLQG.Responses.RESPONSE_EPSILON0*0.2 /
                     WannierNLQG.Responses.RESPONSE_HBAR_EVS

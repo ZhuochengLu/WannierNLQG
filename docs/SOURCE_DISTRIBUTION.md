@@ -1,7 +1,7 @@
 # Source distribution
 
-The maintained software line is 1.2, with software identity
-`1.2.0` and the unchanged WannierNLQG UUID. Package versions and persisted
+The maintained software line is 1.3, with software identity
+`1.3.0` and the unchanged WannierNLQG UUID. Package versions and persisted
 schema versions are independent. This is the public source profile; a source export does not publish a remote release.
 
 `scripts/source_distribution.json` is the authoritative feature classification.

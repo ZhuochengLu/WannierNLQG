@@ -56,7 +56,7 @@ The task-local `metadata.txt` records the input/TB summary, hashes, lattice and 
 
 The maintained example is [`examples/tasks/band/band_structure.jl`](../examples/tasks/band/band_structure.jl).
 
-Its default output directory is `<tempdir>/wanniernlqg-examples/v1.0.0/band_structure/band_structure/`: the first `band_structure` is the example's output root and the second is its task ID. `WANNIERNLQG_EXAMPLE_OUTPUT_ROOT` replaces the base before those components. An explicit `build_config(output_root="...")` replaces the parent output root; the task ID is still appended. The example explicitly sets the reference energy to `0.0` eV and uses 101 points per segment. The smoke override of three points per segment is a separate test setting, not the normal preset or a convergence recommendation.
+Its default output directory uses the shared example output prefix `<tempdir>/wanniernlqg-examples/v1.0.0/band_structure/band_structure/`: the first `band_structure` is the example's output root and the second is its task ID. `WANNIERNLQG_EXAMPLE_OUTPUT_ROOT` replaces the base before those components. An explicit `build_config(output_root="...")` replaces the parent output root; the task ID is still appended. The example explicitly sets the reference energy to `0.0` eV and uses 101 points per segment. The smoke override of three points per segment is a separate test setting, not the normal preset or a convergence recommendation.
 
 ## Official plotting tool
 
@@ -89,7 +89,7 @@ The tool strictly checks the table header/column count, finite values, ascending
 
 ## Automatic structure paths and omitted sampling controls
 
-Text input supports the same real `Band` task as Julia. No enable flag is needed: when nodes are omitted, a POSCAR `structure_file` or an inline actual atomic structure generates the path. Missing atomic structure is PENDING with a clear message; orbital positions and the Hamiltonian alone do not establish a space group. Manual nodes take priority. Omitting counts uses a Cartesian density of 50 intervals per A^-1 (spacing at most0.02 A^-1); explicit per-segment counts keep their endpoint-inclusive meaning. A single integer applies to every connected segment.
+Text input supports the same real `Band` task as Julia. No enable flag is needed: when nodes are omitted, a POSCAR `structure_file` or an inline actual atomic structure generates the path. Missing atomic structure is PENDING with a clear message; orbital positions and the Hamiltonian alone do not establish a space group. Manual nodes take priority. Omitting counts uses a Cartesian density of 50 intervals per A^-1 (spacing at most 0.02 A^-1); explicit per-segment counts keep their endpoint-inclusive meaning. A single integer applies to every connected segment.
 
 ```toml
 [model]
@@ -117,7 +117,7 @@ Supply atom-ordered Cartesian axial `magnetic_moments_cartesian` for a magnetic 
 
 `WannierNLQG.automatic_kpath(structure; periodic_axes, kpoints_per_segment, density, time_reversal, spglib_symprec_angstrom)` provides the same Julia path. The expert geometry port is `SymmetryFoundation.high_symmetry_band_path`.
 
-The current `wanniernlqg.kpath` sidecar is version2.0. It records effective nodes, actual per-segment counts, connected branches and generation/structure provenance. Disconnected endpoints share plot distance but are evaluated independently; the renderer does not draw across the break. Numerical band-table columns and energy conventions are unchanged. Old continuous1.0 sidecars are explicitly converted to a new file with `python3 scripts/migrate_kpath.py --input old.json --output current.json`; normal plotting reads2.0 and does not silently fall back.
+The current `wanniernlqg.kpath` sidecar is version 2.0. It records effective nodes, actual per-segment counts, connected branches and generation/structure provenance. Disconnected endpoints share plot distance but are evaluated independently; the renderer does not draw across the break. Numerical band-table columns and energy conventions are unchanged. Old continuous 1.0 sidecars are rejected by normal plotting without silent fallback; regenerate a 2.0 sidecar using the current WannierNLQG band writer (the legacy `scripts/migrate_kpath.py` converter was retired).
 
 Catalogue and coordinate contracts: [Brillouin paths](https://thchr.github.io/Brillouin.jl/stable/kpaths/), [Brillouin API](https://thchr.github.io/Brillouin.jl/stable/api/). Functional path and spectrum checks do not establish the accuracy of a supplied material Hamiltonian, convergence, or production qualification.
 

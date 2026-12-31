@@ -3,7 +3,7 @@ function _workflow_stage_solver(table; base_dir = pwd())
     stage_keys = string.(fieldnames(Wannierization.WannierizationStageControls))
     solver_keys = setdiff(
         string.(fieldnames(Wannierization.WannierizationSolverConfig)),
-        ["stage_controls", "acceleration", "smv_fletcher_reeves_two_stage_audit_manifest"],
+        ["stage_controls", "acceleration"],
     )
     _task_input_keys(table, (solver_keys..., stage_keys...), "solver")
     initialization =
@@ -158,6 +158,9 @@ function resolve_normalized_wannier_input(
         "outer_max_ev",
         "frozen_min_ev",
         "frozen_max_ev",
+        "dis_proj_min",
+        "dis_proj_max",
+        "dis_proj_auto",
     ]
     _task_input_keys(
         advanced,
@@ -254,7 +257,7 @@ function resolve_normalized_wannier_input(
     print_cycles = get(output, "num_print_cycles", 1)
     detailed_progress = get(output, "detailed_progress", false)
     detailed_progress isa Bool || throw(ArgumentError("output.detailed_progress must be Boolean"))
-    dump_cycles = get(output, "num_dump_cycles", 100)
+    dump_cycles = get(output, "num_dump_cycles", 0)
     all(x -> x isa Integer && !(x isa Bool) && x >= 0, (print_cycles, dump_cycles)) ||
         throw(ArgumentError("output cycles must be nonnegative integers"))
     final_symmetry = get(output, "final_tb_symmetry_report_enabled", false)
@@ -373,9 +376,19 @@ function resolve_normalized_wannier_input(
         reference_root === nothing || (effective["checkpoint"]["reference_root"] = reference_root)
     end
     effective["input"] = Dict{String, Any}()
+    symmetry_table =
+        haskey(effective, "symmetry") && effective["symmetry"] isa AbstractDict ?
+        effective["symmetry"] : nothing
     for name in setdiff(string.(fieldnames(typeof(input))), excluded_input)
         value = _workflow_input_effective_value(getfield(input, Symbol(name)))
-        value === nothing || (effective["input"][name] = value)
+        value === nothing && continue
+        if name in ("symmetry_tolerance", "operation_indices") &&
+           symmetry_table !== nothing &&
+           haskey(symmetry_table, name)
+            symmetry_table[name] = value
+        else
+            effective["input"][name] = value
+        end
     end
     solver_effective = _workflow_input_effective_value(solver)
     delete!(solver_effective, "stage_controls")
@@ -405,6 +418,9 @@ function resolve_normalized_wannier_input(
                                       restart===nothing,
         "scientific_qualification"=>"NOT_ESTABLISHED",
     )
+    if input.dis_proj_auto
+        metadata["runtime_pending"] = ["windows.dis_proj_min", "windows.dis_proj_max"]
+    end
     return WorkflowInputResolution(
         config,
         deepcopy(Dict{String, Any}(document)),

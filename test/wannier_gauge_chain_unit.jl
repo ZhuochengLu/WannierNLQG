@@ -154,23 +154,6 @@ end
     )
 end
 
-@testset "non-full symmetry expansion preserves the sealed projector" begin
-    subspaces = [ComplexF64[1 0; 0 1; 0 0], ComplexF64[1 0; 0 1; 0 0]]
-    expanded = deepcopy(subspaces)
-    epsilon = 1.6e-9
-    expanded[2] = ComplexF64[1 0; 0 1; epsilon 0]
-    expanded[2] = Matrix(qr(expanded[2]).Q[:, 1:2])
-    @test GAUGE_W._maximum_projector_drift(
-        expanded,
-        [subspace * subspace' for subspace in subspaces],
-    ) > 1.0e-12
-    restored = GAUGE_W._restore_expanded_frames_to_subspaces(expanded, subspaces, 1.0e-10, 1.0e8)
-    @test restored.success
-    @test restored.minimum_singular_value > 1.0 - 1.0e-12
-    @test restored.projector_drift <= 1.0e-14
-    @test restored.frames[1] == subspaces[1]
-end
-
 @testset "projector and link metrics are k-local gauge invariant" begin
     rng = MersenneTwister(0x5a7529)
     frames = zeros(ComplexF64, 3, 2, 2)

@@ -6,17 +6,21 @@ module WannierNLQG
 const FIRST_USE_TRACE_COMPATIBLE = VERSION == v"1.11.2" && Base.pkgversion(@__MODULE__) == v"1.1.1"
 const FIRST_USE_WORKLOAD_ARCHITECTURE = :public_representative
 
-include(joinpath(@__DIR__, "Core", "Core.jl"))
-include(joinpath(@__DIR__, "IO", "IO.jl"))
-include(joinpath(@__DIR__, "SymmetryFoundation", "SymmetryFoundation.jl"))
-include(joinpath(@__DIR__, "WannierProjection", "WannierProjection.jl"))
-include(joinpath(@__DIR__, "MatrixElements", "MatrixElementsModule.jl"))
+import WannierNLQGBase
+import WannierNLQGResponses
+
+const Core = WannierNLQGBase.Core
+const IO = WannierNLQGBase.IO
+const SymmetryFoundation = WannierNLQGBase.SymmetryFoundation
+const WannierProjection = WannierNLQGBase.WannierProjection
+
+const MatrixElements = WannierNLQGResponses.MatrixElements
+const Responses = WannierNLQGResponses.Responses
 include(joinpath(@__DIR__, "Symmetrization", "Symmetrization.jl"))
 include(joinpath(@__DIR__, "Wannierization", "Wannierization.jl"))
-include(joinpath(@__DIR__, "Responses", "Responses.jl"))
-include(joinpath(@__DIR__, "Runtime", "Runtime.jl"))
+include(joinpath(@__DIR__, "Runtime", "WorkflowRuntime.jl"))
 
-using .IO: read_linear_transport_result, read_orbital_magnetization_result
+using .IO: read_linear_transport_result, read_orbital_magnetization_result, read_spin_hall_result
 
 using .Runtime:
     TaskInputResolution,
@@ -24,6 +28,8 @@ using .Runtime:
     resolve_task_input,
     explain_task_input,
     write_task_input_template,
+    init_template,
+    list_tasks,
     write_task_input_resolution,
     run_task_input,
     TaskConfig,
@@ -56,6 +62,8 @@ using .Runtime:
     SeparateRelaxation,
     IntrinsicHallParameters,
     BerryMultipoleParameters,
+    SpinHallParameters,
+    ACSpinHallParameters,
     LinearTransportParameters,
     LinearOpticalResponseParameters,
     OrbitalMagnetizationParameters,
@@ -74,6 +82,8 @@ export TaskConfig,
     resolve_task_input,
     explain_task_input,
     write_task_input_template,
+    init_template,
+    list_tasks,
     write_task_input_resolution,
     run_task_input,
     TaskSpec,
@@ -105,6 +115,8 @@ export TaskConfig,
     SeparateRelaxation,
     IntrinsicHallParameters,
     BerryMultipoleParameters,
+    SpinHallParameters,
+    ACSpinHallParameters,
     LinearTransportParameters,
     LinearOpticalResponseParameters,
     OrbitalMagnetizationParameters,
@@ -116,7 +128,32 @@ export TaskConfig,
     TensorComponent,
     FullTensor,
     KSliceSelection
-export read_linear_transport_result, read_orbital_magnetization_result
+export read_linear_transport_result, read_orbital_magnetization_result, read_spin_hall_result
+
+SymmetryFoundation._set_symmetry_foundation_ext_host!(@__MODULE__)
+WannierNLQGResponses.Runtime._set_producer_package!(@__MODULE__)
+WannierNLQGResponses.Runtime._set_mpi_loaded_hook!(Runtime._sync_runtime_mpi_binding!)
+if isdefined(WannierNLQGResponses.Runtime, :MPI)
+    Runtime._sync_runtime_mpi_binding!(getproperty(WannierNLQGResponses.Runtime, :MPI))
+end
+WannierNLQGResponses.Runtime._set_workflow_input_handlers!(
+    Runtime.resolve_workflow_input,
+    Runtime.write_workflow_input_template,
+)
+
+# Restore host ports after deserializing the independent package images.
+function __init__()
+    SymmetryFoundation._set_symmetry_foundation_ext_host!(@__MODULE__)
+    WannierNLQGResponses.Runtime._set_producer_package!(@__MODULE__)
+    WannierNLQGResponses.Runtime._set_mpi_loaded_hook!(Runtime._sync_runtime_mpi_binding!)
+    if isdefined(WannierNLQGResponses.Runtime, :MPI)
+        Runtime._sync_runtime_mpi_binding!(getproperty(WannierNLQGResponses.Runtime, :MPI))
+    end
+    WannierNLQGResponses.Runtime._set_workflow_input_handlers!(
+        Runtime.resolve_workflow_input,
+        Runtime.write_workflow_input_template,
+    )
+end
 
 include("FirstUsePrecompileWorkload.jl")
 

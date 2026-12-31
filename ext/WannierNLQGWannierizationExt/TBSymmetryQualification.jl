@@ -6,6 +6,18 @@ const TB_KSTAR_THRESHOLD_EV = 1.0e-8
 const TB_HAMILTONIAN_IDEMPOTENCE_THRESHOLD_EV = 1.0e-10
 const TB_POSITION_IDEMPOTENCE_THRESHOLD_ANGSTROM = 1.0e-9
 
+# Immutable Tier-2 upstream-noise calibration constants and non-relaxable hard caps.
+const TB_TIER2_KSTAR_CAP_EV = 5.0e-6
+const TB_TIER2_HAMILTONIAN_COVARIANCE_CAP = 5.0e-7
+const TB_TIER2_DFT_STAR_MULTIPLIER = 1.25
+const TB_TIER2_PAW_COMMUTATOR_KSTAR_WEIGHT = 0.20
+const TB_TIER2_HAMILTONIAN_COVARIANCE_MULTIPLIER = 1.25
+const TB_TIER2_FRAME_ISOMETRY_LIMIT = 1.0e-10
+const TB_TIER2_FRAME_FROZEN_LIMIT = 1.0e-10
+const TB_TIER2_FRAME_COVARIANCE_CAP = 1.0e-9
+const TB_TIER2_CALIBRATABLE_METRICS =
+    ("hamiltonian_covariance_relative_max", "kstar_spectral_residual_ev")
+
 const TB_SYMMETRY_REQUIRED_METRICS = (
     "hamiltonian_covariance_relative_max",
     "centerless_position_covariance_relative_max",
@@ -250,6 +262,16 @@ function _tb_symmetry_payload(qualification::TBSymmetryQualification)
         "target_leakage_threshold" => qualification.target_leakage_threshold,
         "scoped_production_eligible" => qualification.scoped_production_eligible,
         "global_production_eligible" => qualification.global_production_eligible,
+        "tb_symmetry_tier" => qualification.tb_symmetry_tier,
+        "tier2_calibrated_overall" => qualification.tier2_calibrated_overall,
+        "tier2_calibrated_reason" => qualification.tier2_calibrated_reason,
+        "tier2_frame_pregate_status" => qualification.tier2_frame_pregate_status,
+        "tier2_reference_window_definition" => qualification.tier2_reference_window_definition,
+        "tier2_reference_band_count_range" => qualification.tier2_reference_band_count_range,
+        "upstream_dft_star_floor_ev" => qualification.upstream_dft_star_floor_ev,
+        "upstream_paw_commutator_floor_ev" => qualification.upstream_paw_commutator_floor_ev,
+        "tier2_kstar_threshold_ev" => qualification.tier2_kstar_threshold_ev,
+        "tier2_h_cov_rel_threshold" => qualification.tier2_h_cov_rel_threshold,
     )
 end
 
@@ -301,6 +323,28 @@ function write_tb_symmetry_qualification_group(parent, qualification::TBSymmetry
         qualification.target_leakage_threshold !== nothing
     attributes["scoped_production_eligible"] = qualification.scoped_production_eligible
     attributes["global_production_eligible"] = false
+    attributes["tb_symmetry_tier"] = qualification.tb_symmetry_tier
+    attributes["tier2_calibrated_overall"] = qualification.tier2_calibrated_overall
+    attributes["tier2_calibrated_reason"] = qualification.tier2_calibrated_reason
+    attributes["tier2_frame_pregate_status"] = qualification.tier2_frame_pregate_status
+    attributes["tier2_reference_window_definition"] =
+        qualification.tier2_reference_window_definition
+    attributes["tier2_reference_band_count_range"] = qualification.tier2_reference_band_count_range
+    attributes["upstream_dft_star_floor_ev"] =
+        something(qualification.upstream_dft_star_floor_ev, NaN)
+    attributes["upstream_dft_star_floor_ev_present"] =
+        qualification.upstream_dft_star_floor_ev !== nothing
+    attributes["upstream_paw_commutator_floor_ev"] =
+        something(qualification.upstream_paw_commutator_floor_ev, NaN)
+    attributes["upstream_paw_commutator_floor_ev_present"] =
+        qualification.upstream_paw_commutator_floor_ev !== nothing
+    attributes["tier2_kstar_threshold_ev"] = something(qualification.tier2_kstar_threshold_ev, NaN)
+    attributes["tier2_kstar_threshold_ev_present"] =
+        qualification.tier2_kstar_threshold_ev !== nothing
+    attributes["tier2_h_cov_rel_threshold"] =
+        something(qualification.tier2_h_cov_rel_threshold, NaN)
+    attributes["tier2_h_cov_rel_threshold_present"] =
+        qualification.tier2_h_cov_rel_threshold !== nothing
     metrics = HDF5.create_group(group, "metrics")
     for metric in qualification.metrics
         item = HDF5.create_group(metrics, metric.name)
@@ -475,6 +519,26 @@ function read_tb_symmetry_qualification_group(
     else
         nothing
     end
+    # Optional companion Tier-2 attributes remain backward compatible with archived schema-2.0 fixtures.
+    _optional_string_attr(name, fallback) =
+        haskey(attributes, name) ? String(read(attributes[name])) : fallback
+    _optional_float_attr(name) =
+        haskey(attributes, name * "_present") &&
+        haskey(attributes, name) &&
+        Bool(read(attributes[name * "_present"])) ? Float64(read(attributes[name])) : nothing
+    tb_symmetry_tier = _optional_string_attr("tb_symmetry_tier", nothing)
+    tier2_calibrated_overall = _optional_string_attr("tier2_calibrated_overall", nothing)
+    tier2_calibrated_reason = _optional_string_attr("tier2_calibrated_reason", nothing)
+    tier2_frame_pregate_status =
+        _optional_string_attr("tier2_frame_pregate_status", "NOT_APPLICABLE")
+    tier2_reference_window_definition =
+        _optional_string_attr("tier2_reference_window_definition", "NOT_APPLICABLE")
+    tier2_reference_band_count_range =
+        _optional_string_attr("tier2_reference_band_count_range", "NOT_APPLICABLE")
+    upstream_dft_star_floor_ev = _optional_float_attr("upstream_dft_star_floor_ev")
+    upstream_paw_commutator_floor_ev = _optional_float_attr("upstream_paw_commutator_floor_ev")
+    tier2_kstar_threshold_ev = _optional_float_attr("tier2_kstar_threshold_ev")
+    tier2_h_cov_rel_threshold = _optional_float_attr("tier2_h_cov_rel_threshold")
     return TBSymmetryQualification(
         overall,
         reason,
@@ -504,6 +568,16 @@ function read_tb_symmetry_qualification_group(
         target_leakage_threshold,
         scoped_production_eligible = scoped,
         global_production_eligible = false,
+        tb_symmetry_tier,
+        tier2_calibrated_overall,
+        tier2_calibrated_reason,
+        tier2_frame_pregate_status,
+        tier2_reference_window_definition,
+        tier2_reference_band_count_range,
+        upstream_dft_star_floor_ev,
+        upstream_paw_commutator_floor_ev,
+        tier2_kstar_threshold_ev,
+        tier2_h_cov_rel_threshold,
     )
 end
 
@@ -633,9 +707,11 @@ function _qualification_operator_difference(left, right)
 end
 
 # Measure idempotence of the established group projector, not input covariance.
-function _qualification_projection_idempotence(operator, plan)
-    projected = SymmetryFoundation.symmetrize_real_space_operator(operator, plan).operator
-    repeated = SymmetryFoundation.symmetrize_real_space_operator(projected, plan).operator
+function _qualification_projection_idempotence(operator, plan_or_context)
+    projected =
+        SymmetryFoundation.symmetrize_real_space_operator(operator, plan_or_context).operator
+    repeated =
+        SymmetryFoundation.symmetrize_real_space_operator(projected, plan_or_context).operator
     return _qualification_operator_difference(projected, repeated)
 end
 
@@ -685,39 +761,453 @@ function _qualification_wcc_residual(centers, lattice, plan)
     return residual
 end
 
-# Interpolate final-TB eigenvalues and compare every mapped k point.
-function _qualification_kstar_residual(hamiltonian, degeneracies, representation)
+# Interpolate final-TB eigenvalues with exact R-summation order and return both k-star residual and spectra.
+function _qualification_kstar_spectra_and_residual(hamiltonian, degeneracies, representation)
     nk = size(representation.kpoints_fractional, 1)
-    nk > 0 && size(hamiltonian.data, 1) > 0 ||
+    nw = size(hamiltonian.data, 1)
+    nk > 0 && nw > 0 ||
         throw(ArgumentError("k-star comparison requires nonempty physical bands and k points"))
     size(representation.kpoint_map, 1) == length(representation.operations) > 0 ||
         throw(ArgumentError("k-star comparison requires a complete nonempty operation action"))
     size(representation.kpoint_map, 2) == nk ||
         throw(DimensionMismatch("representation k-point map is incomplete"))
-    spectra = zeros(Float64, size(hamiltonian.data, 1), nk)
-    for kpoint in 1:nk
-        matrix = zeros(ComplexF64, size(hamiltonian.data, 1), size(hamiltonian.data, 2))
-        for r_index in axes(hamiltonian.r_vectors, 2)
+    nr = size(hamiltonian.r_vectors, 2)
+    spectra = Matrix{Float64}(undef, nw, nk)
+    h_data = hamiltonian.data
+    kpts = representation.kpoints_fractional
+    rvecs = hamiltonian.r_vectors
+    hk_buf = Matrix{ComplexF64}(undef, nw, nw)
+    herm_buf = Matrix{ComplexF64}(undef, nw, nw)
+    @inbounds for kpoint in 1:nk
+        fill!(hk_buf, zero(ComplexF64))
+        kx = kpts[kpoint, 1]
+        ky = kpts[kpoint, 2]
+        kz = kpts[kpoint, 3]
+        for r_index in 1:nr
             phase = cis(
-                2.0pi * dot(
-                    @view(representation.kpoints_fractional[kpoint, :]),
-                    @view(hamiltonian.r_vectors[:, r_index]),
-                ),
+                2.0pi * (kx * rvecs[1, r_index] + ky * rvecs[2, r_index] + kz * rvecs[3, r_index]),
             )
-            @views matrix .+= phase .* hamiltonian.data[:, :, r_index]
+            for col in 1:nw, row in 1:nw
+                hk_buf[row, col] += phase * h_data[row, col, r_index]
+            end
         end
-        spectra[:, kpoint] .= eigvals(Hermitian(0.5 .* (matrix + matrix')))
+        for col in 1:nw, row in 1:nw
+            herm_buf[row, col] = 0.5 * (hk_buf[row, col] + conj(hk_buf[col, row]))
+        end
+        spectra[:, kpoint] .= eigvals!(Hermitian(herm_buf))
     end
     residual = 0.0
-    for operation in axes(representation.kpoint_map, 1), kpoint in 1:nk
+    @inbounds for operation in axes(representation.kpoint_map, 1), kpoint in 1:nk
         mapped = representation.kpoint_map[operation, kpoint]
         1 <= mapped <= nk || throw(ArgumentError("representation k-point map is out of range"))
-        residual = max(
-            residual,
-            maximum(abs, @view(spectra[:, kpoint]) - @view(spectra[:, mapped]); init = 0.0),
+        for b in 1:nw
+            diff = abs(spectra[b, kpoint] - spectra[b, mapped])
+            isnan(diff) && return NaN, spectra
+            diff > residual && (residual = diff)
+        end
+    end
+    return residual, spectra
+end
+
+# Return only the scalar k-star spectral residual for callers that do not need the spectrum matrix.
+function _qualification_kstar_residual(hamiltonian, degeneracies, representation)
+    return first(
+        _qualification_kstar_spectra_and_residual(hamiltonian, degeneracies, representation),
+    )
+end
+
+# Compute deterministic pure-input DFT star and spectral-norm PAW commutator floors without solver frames.
+function _qualification_upstream_noise_floors(
+    representation::Union{Nothing, BandRepresentation},
+    tb_spectra::Union{Nothing, AbstractMatrix{Float64}};
+    reference_energy_window_ev::Union{Nothing, Tuple{Real, Real}} = nothing,
+)
+    unavailable(reason, window_def = "NOT_AVAILABLE", band_range = "NOT_AVAILABLE") = (
+        available = false,
+        reason = reason,
+        dft_star_floor_ev = nothing,
+        paw_commutator_floor_ev = nothing,
+        window_definition = window_def,
+        band_count_range = band_range,
+    )
+    if reference_energy_window_ev !== nothing
+        lo_arg = Float64(reference_energy_window_ev[1])
+        hi_arg = Float64(reference_energy_window_ev[2])
+        !isnan(lo_arg) && !isnan(hi_arg) && lo_arg <= hi_arg ||
+            throw(ArgumentError("reference_energy_window_ev must satisfy lo <= hi without NaN"))
+    end
+    representation === nothing && return unavailable("UPSTREAM_REPRESENTATION_UNAVAILABLE")
+    energies = representation.energies_ev
+    sewing = representation.sewing_matrices
+    kmap = representation.kpoint_map
+    isempty(energies) && return unavailable("UPSTREAM_ENERGIES_UNAVAILABLE")
+    isempty(sewing) && return unavailable("UPSTREAM_SEWING_UNAVAILABLE")
+    nb, nk = size(energies)
+    nops = size(kmap, 1)
+    (nops > 0 && size(kmap, 2) == nk && size(sewing) == (nb, nb, nops, nk)) ||
+        return unavailable("UPSTREAM_REPRESENTATION_DIMENSIONS_MISMATCH")
+
+    # Average energies once per magnetic star orbit so W_ref(gk) == W_ref(k) bit-for-bit.
+    orbit_id = zeros(Int, nk)
+    e_bar = Matrix{Float64}(undef, nb, nk)
+    for k in 1:nk
+        orbit_id[k] != 0 && continue
+        members = Int[]
+        stack = Int[k]
+        seen = Set{Int}([k])
+        while !isempty(stack)
+            cur = pop!(stack)
+            push!(members, cur)
+            for op in 1:nops
+                mapped = kmap[op, cur]
+                1 <= mapped <= nk || return unavailable("UPSTREAM_KPOINT_MAP_OUT_OF_RANGE")
+                if !(mapped in seen)
+                    push!(seen, mapped)
+                    push!(stack, mapped)
+                end
+            end
+        end
+        sort!(members)
+        oid = k
+        for m in members
+            orbit_id[m] = oid
+        end
+        inv_len = 1.0 / length(members)
+        @inbounds for b in 1:nb
+            acc = 0.0
+            for m in members
+                e_val = energies[b, m]
+                isfinite(e_val) || return unavailable("UPSTREAM_ENERGIES_NONFINITE")
+                acc += e_val
+            end
+            avg = acc * inv_len
+            for m in members
+                e_bar[b, m] = avg
+            end
+        end
+    end
+
+    lo, hi, window_def = if reference_energy_window_ev !== nothing
+        lo_ev = Float64(reference_energy_window_ev[1])
+        hi_ev = Float64(reference_energy_window_ev[2])
+        lo_ev, hi_ev, "explicit_window_ev:[$(lo_ev),$(hi_ev)]"
+    else
+        (tb_spectra === nothing || isempty(tb_spectra) || !all(isfinite, tb_spectra)) &&
+            return unavailable("TB_SPECTRUM_ENVELOPE_UNAVAILABLE")
+        e_min = minimum(tb_spectra)
+        e_max = maximum(tb_spectra)
+        # Small symmetric pad captures boundary bands with sub-meV star noise while preserving star closure.
+        e_min - 1.0e-4,
+        e_max + 1.0e-4,
+        @sprintf("tb_eigenvalue_envelope_ev:[%.6f,%.6f]", e_min, e_max)
+    end
+
+    ref_bands = Vector{Vector{Int}}(undef, nk)
+    min_count = nb + 1
+    max_count = 0
+    for k in 1:nk
+        selected = Int[]
+        @inbounds for b in 1:nb
+            if lo <= e_bar[b, k] <= hi
+                push!(selected, b)
+            end
+        end
+        ref_bands[k] = selected
+        len = length(selected)
+        len < min_count && (min_count = len)
+        len > max_count && (max_count = len)
+    end
+    band_range = "$(min_count)..$(max_count)/$(nb)"
+    max_count > 0 || return unavailable("EMPTY_REFERENCE_WINDOW", window_def, band_range)
+
+    dft_star_floor = 0.0
+    @inbounds for op in 1:nops, k in 1:nk
+        mapped = kmap[op, k]
+        bands = ref_bands[k]
+        for b in bands
+            diff = abs(energies[b, mapped] - energies[b, k])
+            isfinite(diff) ||
+                return unavailable("UPSTREAM_ENERGIES_NONFINITE", window_def, band_range)
+            diff > dft_star_floor && (dft_star_floor = diff)
+        end
+    end
+
+    paw_comm_floor = 0.0
+    c_buf = Matrix{ComplexF64}(undef, max_count, max_count)
+    @inbounds for k in 1:nk
+        bands = ref_bands[k]
+        m = length(bands)
+        m == 0 && continue
+        if m == 1
+            b1 = bands[1]
+            for op in 1:nops
+                isfinite(sewing[b1, b1, op, k]) ||
+                    return unavailable("UPSTREAM_SEWING_NONFINITE", window_def, band_range)
+            end
+            continue
+        end
+        for op in 1:nops
+            frob2 = 0.0
+            for col in 1:m
+                nb_col = bands[col]
+                e_col = e_bar[nb_col, k]
+                for row in 1:m
+                    nb_row = bands[row]
+                    b_val = sewing[nb_row, nb_col, op, k]
+                    isfinite(b_val) ||
+                        return unavailable("UPSTREAM_SEWING_NONFINITE", window_def, band_range)
+                    c_val = (e_bar[nb_row, k] - e_col) * b_val
+                    c_buf[row, col] = c_val
+                    frob2 += abs2(c_val)
+                end
+            end
+            isfinite(frob2) ||
+                return unavailable("UPSTREAM_SEWING_NONFINITE", window_def, band_range)
+            # Exact upper-bound pruning: ||C||_2 = sigma_max(C) <= ||C||_F always holds.
+            if sqrt(frob2) > paw_comm_floor
+                spec_norm = first(svdvals(@view(c_buf[1:m, 1:m])))
+                isfinite(spec_norm) ||
+                    return unavailable("UPSTREAM_SEWING_NONFINITE", window_def, band_range)
+                spec_norm > paw_comm_floor && (paw_comm_floor = spec_norm)
+            end
+        end
+    end
+
+    return (
+        available = true,
+        reason = "OK",
+        dft_star_floor_ev = dft_star_floor,
+        paw_commutator_floor_ev = paw_comm_floor,
+        window_definition = window_def,
+        band_count_range = band_range,
+    )
+end
+
+# Evaluate Tier-2 upstream-noise-calibrated companion audit without ever altering Tier-1 outcomes.
+function _evaluate_tier2_tb_symmetry(
+    overall::String,
+    reason::String,
+    metrics::Vector{TBSymmetryMetric},
+    h_scale_ev::Union{Nothing, Float64},
+    upstream;
+    frame_isometry_residual::Union{Nothing, Real} = nothing,
+    frame_frozen_residual::Union{Nothing, Real} = nothing,
+    frame_covariance_residual::Union{Nothing, Real} = nothing,
+    frame_covariance_tolerance::Union{Nothing, Real} = nothing,
+)
+    if frame_covariance_tolerance !== nothing
+        tol = Float64(frame_covariance_tolerance)
+        isfinite(tol) && tol >= 0.0 ||
+            throw(ArgumentError("frame_covariance_tolerance must be finite and nonnegative"))
+    end
+    frame_pregate =
+        if frame_isometry_residual === nothing &&
+           frame_frozen_residual === nothing &&
+           frame_covariance_residual === nothing
+            "NOT_PROVIDED_POSTHOC"
+        elseif frame_isometry_residual === nothing ||
+               frame_frozen_residual === nothing ||
+               frame_covariance_residual === nothing
+            "INCOMPLETE"
+        else
+            iso = Float64(frame_isometry_residual)
+            frz = Float64(frame_frozen_residual)
+            cov = Float64(frame_covariance_residual)
+            cov_limit =
+                frame_covariance_tolerance === nothing ? TB_TIER2_FRAME_COVARIANCE_CAP :
+                min(TB_TIER2_FRAME_COVARIANCE_CAP, Float64(frame_covariance_tolerance))
+            ok =
+                isfinite(iso) &&
+                0.0 <= iso <= TB_TIER2_FRAME_ISOMETRY_LIMIT &&
+                isfinite(frz) &&
+                0.0 <= frz <= TB_TIER2_FRAME_FROZEN_LIMIT &&
+                isfinite(cov) &&
+                0.0 <= cov <= cov_limit
+            ok ? "PASS" : "FAIL"
+        end
+
+    by_name = Dict(metric.name => metric for metric in metrics)
+    h_metric = get(by_name, "hamiltonian_covariance_relative_max", nothing)
+    k_metric = get(by_name, "kstar_spectral_residual_ev", nothing)
+
+    tau_kstar = nothing
+    tau_h_cov = nothing
+    if upstream.available
+        if k_metric !== nothing && k_metric.threshold !== nothing
+            raw_kstar =
+                TB_TIER2_DFT_STAR_MULTIPLIER * upstream.dft_star_floor_ev +
+                TB_TIER2_PAW_COMMUTATOR_KSTAR_WEIGHT * upstream.paw_commutator_floor_ev
+            tau_kstar = min(TB_TIER2_KSTAR_CAP_EV, max(Float64(k_metric.threshold), raw_kstar))
+        end
+        if h_metric !== nothing &&
+           h_metric.threshold !== nothing &&
+           h_scale_ev !== nothing &&
+           isfinite(h_scale_ev) &&
+           h_scale_ev > 0.0
+            raw_h_cov =
+                TB_TIER2_HAMILTONIAN_COVARIANCE_MULTIPLIER *
+                (upstream.dft_star_floor_ev + upstream.paw_commutator_floor_ev) / h_scale_ev
+            tau_h_cov = min(
+                TB_TIER2_HAMILTONIAN_COVARIANCE_CAP,
+                max(Float64(h_metric.threshold), raw_h_cov),
+            )
+        end
+    end
+
+    if overall == "PASS"
+        return (
+            tb_symmetry_tier = "tier1_strict",
+            tier2_calibrated_overall = "PASS",
+            tier2_calibrated_reason = "TIER1_STRICT_PASS",
+            tier2_frame_pregate_status = frame_pregate,
+            tier2_reference_window_definition = upstream.window_definition,
+            tier2_reference_band_count_range = upstream.band_count_range,
+            upstream_dft_star_floor_ev = upstream.dft_star_floor_ev,
+            upstream_paw_commutator_floor_ev = upstream.paw_commutator_floor_ev,
+            tier2_kstar_threshold_ev = tau_kstar,
+            tier2_h_cov_rel_threshold = tau_h_cov,
+        )
+    elseif overall in ("INCOMPLETE", "NOT_RUN")
+        return (
+            tb_symmetry_tier = lowercase(overall),
+            tier2_calibrated_overall = overall,
+            tier2_calibrated_reason = reason,
+            tier2_frame_pregate_status = frame_pregate,
+            tier2_reference_window_definition = upstream.window_definition,
+            tier2_reference_band_count_range = upstream.band_count_range,
+            upstream_dft_star_floor_ev = upstream.dft_star_floor_ev,
+            upstream_paw_commutator_floor_ev = upstream.paw_commutator_floor_ev,
+            tier2_kstar_threshold_ev = tau_kstar,
+            tier2_h_cov_rel_threshold = tau_h_cov,
         )
     end
-    return residual
+
+    # Safeguard 1: the remaining 6 metrics permanently obey strict Tier-1 limits.
+    strict_failed = String[]
+    for name in TB_SYMMETRY_REQUIRED_METRICS
+        name in TB_TIER2_CALIBRATABLE_METRICS && continue
+        m = get(by_name, name, nothing)
+        if m === nothing ||
+           m.status != "PASS" ||
+           m.applicability != "APPLICABLE" ||
+           m.value === nothing ||
+           m.threshold === nothing ||
+           !isfinite(m.value) ||
+           m.value < 0.0 ||
+           m.value > m.threshold
+            push!(strict_failed, name)
+        end
+    end
+    if !isempty(strict_failed)
+        sort!(strict_failed)
+        return (
+            tb_symmetry_tier = "fail",
+            tier2_calibrated_overall = "FAIL",
+            tier2_calibrated_reason = "STRICT_TIER1_METRICS_FAILED:" * join(strict_failed, ","),
+            tier2_frame_pregate_status = frame_pregate,
+            tier2_reference_window_definition = upstream.window_definition,
+            tier2_reference_band_count_range = upstream.band_count_range,
+            upstream_dft_star_floor_ev = upstream.dft_star_floor_ev,
+            upstream_paw_commutator_floor_ev = upstream.paw_commutator_floor_ev,
+            tier2_kstar_threshold_ev = tau_kstar,
+            tier2_h_cov_rel_threshold = tau_h_cov,
+        )
+    end
+
+    # Safeguard 3: forbid Tier-2 activation without verified pure-input representation floors.
+    if !upstream.available || tau_kstar === nothing || tau_h_cov === nothing
+        return (
+            tb_symmetry_tier = "fail",
+            tier2_calibrated_overall = "FAIL",
+            tier2_calibrated_reason = upstream.available ? "TIER2_THRESHOLDS_UNAVAILABLE" :
+                                      upstream.reason,
+            tier2_frame_pregate_status = frame_pregate,
+            tier2_reference_window_definition = upstream.window_definition,
+            tier2_reference_band_count_range = upstream.band_count_range,
+            upstream_dft_star_floor_ev = upstream.dft_star_floor_ev,
+            upstream_paw_commutator_floor_ev = upstream.paw_commutator_floor_ev,
+            tier2_kstar_threshold_ev = tau_kstar,
+            tier2_h_cov_rel_threshold = tau_h_cov,
+        )
+    end
+
+    # Safeguard 2: SAWF frame hard-constraint pre-gate must pass whenever provided.
+    if frame_pregate == "FAIL" || frame_pregate == "INCOMPLETE"
+        return (
+            tb_symmetry_tier = "fail",
+            tier2_calibrated_overall = "FAIL",
+            tier2_calibrated_reason = frame_pregate == "FAIL" ? "FRAME_PREGATE_FAILED" :
+                                      "FRAME_PREGATE_INCOMPLETE",
+            tier2_frame_pregate_status = frame_pregate,
+            tier2_reference_window_definition = upstream.window_definition,
+            tier2_reference_band_count_range = upstream.band_count_range,
+            upstream_dft_star_floor_ev = upstream.dft_star_floor_ev,
+            upstream_paw_commutator_floor_ev = upstream.paw_commutator_floor_ev,
+            tier2_kstar_threshold_ev = tau_kstar,
+            tier2_h_cov_rel_threshold = tau_h_cov,
+        )
+    end
+
+    # Check the 2 calibratable metrics against capped pure-input Tier-2 thresholds.
+    failed_t2 = String[]
+    if h_metric === nothing ||
+       h_metric.applicability != "APPLICABLE" ||
+       h_metric.value === nothing ||
+       !isfinite(h_metric.value) ||
+       h_metric.value < 0.0 ||
+       h_metric.value > tau_h_cov
+        push!(failed_t2, "hamiltonian_covariance_relative_max")
+    end
+    if k_metric === nothing ||
+       k_metric.applicability != "APPLICABLE" ||
+       k_metric.value === nothing ||
+       !isfinite(k_metric.value) ||
+       k_metric.value < 0.0 ||
+       k_metric.value > tau_kstar
+        push!(failed_t2, "kstar_spectral_residual_ev")
+    end
+    if !isempty(failed_t2)
+        sort!(failed_t2)
+        return (
+            tb_symmetry_tier = "fail",
+            tier2_calibrated_overall = "FAIL",
+            tier2_calibrated_reason = "EXCEEDS_TIER2_CALIBRATED_BOUNDS:" * join(failed_t2, ","),
+            tier2_frame_pregate_status = frame_pregate,
+            tier2_reference_window_definition = upstream.window_definition,
+            tier2_reference_band_count_range = upstream.band_count_range,
+            upstream_dft_star_floor_ev = upstream.dft_star_floor_ev,
+            upstream_paw_commutator_floor_ev = upstream.paw_commutator_floor_ev,
+            tier2_kstar_threshold_ev = tau_kstar,
+            tier2_h_cov_rel_threshold = tau_h_cov,
+        )
+    end
+
+    if frame_pregate == "PASS"
+        return (
+            tb_symmetry_tier = "tier2_upstream_calibrated",
+            tier2_calibrated_overall = "PASS",
+            tier2_calibrated_reason = "WITHIN_UPSTREAM_CALIBRATED_BOUNDS",
+            tier2_frame_pregate_status = frame_pregate,
+            tier2_reference_window_definition = upstream.window_definition,
+            tier2_reference_band_count_range = upstream.band_count_range,
+            upstream_dft_star_floor_ev = upstream.dft_star_floor_ev,
+            upstream_paw_commutator_floor_ev = upstream.paw_commutator_floor_ev,
+            tier2_kstar_threshold_ev = tau_kstar,
+            tier2_h_cov_rel_threshold = tau_h_cov,
+        )
+    end
+    return (
+        tb_symmetry_tier = "tier2_posthoc_frame_unverified",
+        tier2_calibrated_overall = "PASS_FRAME_PREGATE_NOT_PROVIDED",
+        tier2_calibrated_reason = "WITHIN_UPSTREAM_CALIBRATED_BOUNDS_FRAME_PREGATE_NOT_PROVIDED",
+        tier2_frame_pregate_status = frame_pregate,
+        tier2_reference_window_definition = upstream.window_definition,
+        tier2_reference_band_count_range = upstream.band_count_range,
+        upstream_dft_star_floor_ev = upstream.dft_star_floor_ev,
+        upstream_paw_commutator_floor_ev = upstream.paw_commutator_floor_ev,
+        tier2_kstar_threshold_ev = tau_kstar,
+        tier2_h_cov_rel_threshold = tau_h_cov,
+    )
 end
 
 # Derive the fixed overall status without allowing partial passes to mask failures.
@@ -842,6 +1332,11 @@ function _qualify_exported_wannierization_tb(
     position_idempotence_threshold_angstrom::Real = TB_POSITION_IDEMPOTENCE_THRESHOLD_ANGSTROM,
     json_file::Union{Nothing, AbstractString} = nothing,
     persist_hdf5::Bool = false,
+    reference_energy_window_ev::Union{Nothing, Tuple{Real, Real}} = nothing,
+    frame_isometry_residual::Union{Nothing, Real} = nothing,
+    frame_frozen_residual::Union{Nothing, Real} = nothing,
+    frame_covariance_residual::Union{Nothing, Real} = nothing,
+    frame_covariance_tolerance::Union{Nothing, Real} = nothing,
 )
     persist_hdf5 && throw(
         ArgumentError("model HDF5 stores mathematics only; record checks in model.out/model.json"),
@@ -979,6 +1474,8 @@ function _qualify_exported_wannierization_tb(
         centerless_position, centers = _centerless_tb_position(position)
     end
     nontrivial_plan = plan !== nothing && _nontrivial_wannier_symmetry_plan(plan)
+    projection_context =
+        nontrivial_plan ? SymmetryFoundation.RealSpaceProjectionContext(plan) : nothing
 
     h_covariance_convention = "relative maximum_real_space_covariance_error on H(R)/degeneracy"
     if hamiltonian === nothing
@@ -1022,7 +1519,8 @@ function _qualify_exported_wannierization_tb(
             ),
         )
     else
-        absolute = SymmetryFoundation.maximum_real_space_covariance_error(hamiltonian, plan)
+        absolute =
+            SymmetryFoundation.maximum_real_space_covariance_error(hamiltonian, projection_context)
         relative = absolute / max(maximum(abs, hamiltonian.data; init = 0.0), eps(Float64))
         push!(
             metrics,
@@ -1058,7 +1556,10 @@ function _qualify_exported_wannierization_tb(
             ),
         )
     else
-        absolute = SymmetryFoundation.maximum_real_space_covariance_error(centerless_position, plan)
+        absolute = SymmetryFoundation.maximum_real_space_covariance_error(
+            centerless_position,
+            projection_context,
+        )
         relative = absolute / max(maximum(abs, centerless_position.data; init = 0.0), eps(Float64))
         push!(
             metrics,
@@ -1141,6 +1642,7 @@ function _qualify_exported_wannierization_tb(
     )
 
     kstar_convention = "sorted eigenvalues of final normalized TB H(k) on representation kpoint_map"
+    tb_spectra = nothing
     if hamiltonian === nothing
         push!(
             metrics,
@@ -1162,11 +1664,16 @@ function _qualify_exported_wannierization_tb(
             ),
         )
     else
+        kstar_residual, tb_spectra = _qualification_kstar_spectra_and_residual(
+            hamiltonian,
+            loaded.degeneracies,
+            representation,
+        )
         push!(
             metrics,
             _tb_symmetry_metric(
                 TB_SYMMETRY_REQUIRED_METRICS[6],
-                _qualification_kstar_residual(hamiltonian, loaded.degeneracies, representation),
+                kstar_residual,
                 kstar_threshold_ev,
                 kstar_convention,
             ),
@@ -1193,7 +1700,7 @@ function _qualify_exported_wannierization_tb(
             metrics,
             _tb_symmetry_metric(
                 TB_SYMMETRY_REQUIRED_METRICS[7],
-                _qualification_projection_idempotence(hamiltonian, plan),
+                _qualification_projection_idempotence(hamiltonian, projection_context),
                 hamiltonian_idempotence_threshold_ev,
                 h_idempotence_convention,
             ),
@@ -1220,7 +1727,7 @@ function _qualify_exported_wannierization_tb(
             metrics,
             _tb_symmetry_metric(
                 TB_SYMMETRY_REQUIRED_METRICS[8],
-                _qualification_projection_idempotence(centerless_position, plan),
+                _qualification_projection_idempotence(centerless_position, projection_context),
                 position_idempotence_threshold_angstrom,
                 position_idempotence_convention,
             ),
@@ -1228,6 +1735,22 @@ function _qualify_exported_wannierization_tb(
     end
 
     overall, reason = _final_tb_symmetry_overall(metrics)
+    h_scale_ev =
+        hamiltonian === nothing ? nothing :
+        max(maximum(abs, hamiltonian.data; init = 0.0), eps(Float64))
+    upstream =
+        _qualification_upstream_noise_floors(representation, tb_spectra; reference_energy_window_ev)
+    tier2 = _evaluate_tier2_tb_symmetry(
+        overall,
+        reason,
+        metrics,
+        h_scale_ev,
+        upstream;
+        frame_isometry_residual,
+        frame_frozen_residual,
+        frame_covariance_residual,
+        frame_covariance_tolerance,
+    )
     qualification = TBSymmetryQualification(
         overall,
         reason,
@@ -1258,6 +1781,7 @@ function _qualify_exported_wannierization_tb(
         scoped_production_eligible = overall == "PASS" &&
                                      loaded.manifest.scoped_production_eligible,
         global_production_eligible = false,
+        tier2...,
     )
     if persist_hdf5
         HDF5.h5open(packed_hdf5, "r+") do handle

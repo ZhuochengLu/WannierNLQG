@@ -46,16 +46,6 @@ function _record_operator_selection_summary!(summary::AbstractDict, selection)
     return summary
 end
 
-# Build the explicit no-SPN attestation used by selections without a spin source.
-function _not_applicable_spn_attestation()
-    return (
-        source_band_gauge = "NOT_APPLICABLE",
-        qualification_target_band_gauge = "NOT_APPLICABLE",
-        gauge_definition = "NOT_APPLICABLE",
-        input_sha256 = Dict{String, String}(),
-    )
-end
-
 """Return an explicit no-transform contract for final-Wannier-gauge operators."""
 function _not_applicable_profile_frame_contract()
     return Dict{String, Any}(
@@ -1058,9 +1048,17 @@ function _operator_mmn_file_identities(
 end
 
 """Derive the target scope from the same EIG and window contract used by the solver."""
-function _operator_qualification_scope(config::WannierizationConfig, eig::WannierEIG)
-    labels = canonical_band_block_labels(eig.data, config.input.degeneracy_tolerance_ev)
-    outer_masks, frozen_masks = window_masks_from_energies(config, eig.data, labels)
+function _operator_qualification_scope(
+    config::WannierizationConfig,
+    eig::WannierEIG;
+    precomputed_window_masks = nothing,
+)
+    outer_masks, frozen_masks = if precomputed_window_masks !== nothing
+        precomputed_window_masks
+    else
+        labels = canonical_band_block_labels(eig.data, config.input.degeneracy_tolerance_ev)
+        window_masks_from_energies(config, eig.data, labels)
+    end
     return BandRepresentationQualificationScope(
         BitMatrix(hcat(outer_masks...)),
         BitMatrix(hcat(frozen_masks...));
@@ -1074,7 +1072,8 @@ function _wannier_operator_target_contract(
     eig::WannierEIG,
     mmn::WannierMMN,
     operator_oracle_mmn_file::AbstractString,
-    solver_mmn_file::AbstractString,
+    solver_mmn_file::AbstractString;
+    precomputed_window_masks = nothing,
 )
     oracle_path = abspath(operator_oracle_mmn_file)
     solver_path = abspath(solver_mmn_file)
@@ -1112,7 +1111,7 @@ function _wannier_operator_target_contract(
         mmn.num_bands,
         mmn.num_kpts,
         mmn.num_neighbors,
-        qualification_scope = _operator_qualification_scope(config, eig),
+        qualification_scope = _operator_qualification_scope(config, eig; precomputed_window_masks),
         target_authority = "outer_window",
         parent_audit_policy = "audit_only",
     )
@@ -1123,15 +1122,30 @@ function _validate_wannier_operator_target_contract(
     config::WannierizationConfig,
     eig::WannierEIG,
     mmn::WannierMMN,
-    target::WannierOperatorTargetContract,
+    target::WannierOperatorTargetContract;
+    precomputed_window_masks = nothing,
 )
     validate_operator_target_contract_files(target)
+    effective_masks = if precomputed_window_masks !== nothing
+        precomputed_window_masks
+    elseif config.input.dis_proj_auto ||
+           config.input.dis_proj_min !== nothing ||
+           config.input.dis_proj_max !== nothing
+        scope = target.qualification_scope
+        (
+            [BitVector(scope.outer_mask[:, k]) for k in axes(scope.outer_mask, 2)],
+            [BitVector(scope.frozen_mask[:, k]) for k in axes(scope.frozen_mask, 2)],
+        )
+    else
+        nothing
+    end
     expected = _wannier_operator_target_contract(
         config,
         eig,
         mmn,
         target.operator_oracle_mmn_file,
-        target.solver_mmn_file,
+        target.solver_mmn_file;
+        precomputed_window_masks = effective_masks,
     )
     expected.definition == target.definition ||
         throw(ArgumentError("OPERATOR_TARGET_CONTRACT_MISMATCH: live target contract differs"))
@@ -1145,6 +1159,43 @@ function _require_operator_target_contract_hash(input_sha256, label, target)
     return nothing
 end
 
+# Verify SPN provenance target contract and PDWF dual-mask definitions when applicable.
+function _validate_spn_pdwf_target_contract(config, spn_attestation, spn_input_sha256, target)
+    (spn_input_sha256 === nothing || target === nothing) && return nothing
+    is_pdwf_spn =
+        config.input.dis_proj_min !== nothing ||
+        config.input.dis_proj_max !== nothing ||
+        config.input.dis_proj_auto
+    if is_pdwf_spn || haskey(spn_input_sha256, "OPERATOR_TARGET_CONTRACT")
+        _require_operator_target_contract_hash(spn_input_sha256, "SPN", target)
+    end
+    if is_pdwf_spn
+        spn_outer_def = if hasproperty(spn_attestation, :outer_mask_definition)
+            spn_attestation.outer_mask_definition
+        elseif hasproperty(spn_attestation, :qualification_scope) &&
+               spn_attestation.qualification_scope !== nothing
+            spn_attestation.qualification_scope.outer_mask_definition
+        else
+            "LEGACY_NOT_RECORDED"
+        end
+        spn_frozen_def = if hasproperty(spn_attestation, :frozen_mask_definition)
+            spn_attestation.frozen_mask_definition
+        elseif hasproperty(spn_attestation, :qualification_scope) &&
+               spn_attestation.qualification_scope !== nothing
+            spn_attestation.qualification_scope.frozen_mask_definition
+        else
+            "LEGACY_NOT_RECORDED"
+        end
+        spn_outer_def == target.qualification_scope.outer_mask_definition &&
+        spn_frozen_def == target.qualification_scope.frozen_mask_definition || throw(
+            ArgumentError(
+                "SPN_PROVENANCE_PDWF_MASK_MISMATCH: SPN qualification masks disagree with finalized PDWF solver masks",
+            ),
+        )
+    end
+    return nothing
+end
+
 """Validate every static operator-source identity before entering the SAWF solver."""
 function _preflight_wannierization_operator_profile(
     config::WannierizationConfig,
@@ -1152,6 +1203,7 @@ function _preflight_wannierization_operator_profile(
     mmn::WannierMMN,
     target_contract::Union{Nothing, WannierOperatorTargetContract} = nothing;
     native_source_files = nothing,
+    precomputed_window_masks = nothing,
 )
     selection = _resolved_operator_selection(config)
     source_set = Set{Symbol}(IO.resolved_source_inventory(selection))
@@ -1202,7 +1254,7 @@ function _preflight_wannierization_operator_profile(
         ArgumentError("OPERATOR_TARGET_CONTRACT_REQUIRED: qualified-source operator selection"),
     )
     target = something(target_contract)
-    _validate_wannier_operator_target_contract(config, eig, mmn, target)
+    _validate_wannier_operator_target_contract(config, eig, mmn, target; precomputed_window_masks)
     summary["operator_oracle_mmn_file"] = target.operator_oracle_mmn_file
     summary["solver_mmn_file"] = target.solver_mmn_file
     summary["operator_target_contract_definition"] = target.definition
@@ -1262,6 +1314,8 @@ function _preflight_wannierization_operator_profile(
     spn_input_sha256 =
         needs_spn ? _profile_input_definitions(spn_attestation.input_sha256, "SPN provenance") :
         nothing
+    needs_spn &&
+        _validate_spn_pdwf_target_contract(config, spn_attestation, spn_input_sha256, target)
     common_reference =
         uiu_source_reference !== nothing ? uiu_source_reference :
         (needs_spn ? spn_attestation.source_reference : nothing)
@@ -1492,7 +1546,12 @@ function operator_profile_source_files(config; observe_sidecar_lifetimes::Bool =
 end
 
 """Compare consumed operator inputs with the complete accepted input snapshot."""
-function _validate_operator_profile_preflight_snapshot(result, config; resolved_sources = nothing)
+function _validate_operator_profile_preflight_snapshot(
+    result,
+    config;
+    resolved_sources = nothing,
+    snapshot_reference = nothing,
+)
     files = if resolved_sources === nothing
         operator_profile_source_files(config)
     else
@@ -1509,11 +1568,16 @@ function _validate_operator_profile_preflight_snapshot(result, config; resolved_
         resolved_sources
     end
     isempty(files) && return nothing
-    state=result.restart_state
-    state===nothing && throw(ArgumentError("OPERATOR_PROFILE_ACCEPTED_INPUTS_REQUIRED"))
-    definition=state.input_definition
-    definition===nothing && throw(ArgumentError("OPERATOR_PROFILE_ACCEPTED_INPUTS_REQUIRED"))
-    reference=get(definition.auxiliary_sources, "operator_profile_sources", nothing)
+    reference = if snapshot_reference !== nothing
+        snapshot_reference
+    else
+        state=result.restart_state
+        state===nothing && throw(ArgumentError("OPERATOR_PROFILE_ACCEPTED_INPUTS_REQUIRED"))
+        definition=state.input_definition
+        definition===nothing &&
+            throw(ArgumentError("OPERATOR_PROFILE_ACCEPTED_INPUTS_REQUIRED"))
+        get(definition.auxiliary_sources, "operator_profile_sources", nothing)
+    end
     reference===nothing && throw(ArgumentError("OPERATOR_PROFILE_COMPLETE_SNAPSHOT_REQUIRED"))
     IO.validate_scientific_source_collection(files, reference)
     return nothing
@@ -2095,6 +2159,8 @@ function _assemble_wannierization_operator_profile_from_qualified_sources(
     spn_input_sha256 =
         needs_spn ? _profile_input_definitions(spn_attestation.input_sha256, "SPN provenance") :
         nothing
+    needs_spn &&
+        _validate_spn_pdwf_target_contract(config, spn_attestation, spn_input_sha256, target)
     common_reference =
         uiu_source_reference !== nothing ? uiu_source_reference :
         (needs_spn ? spn_attestation.source_reference : nothing)

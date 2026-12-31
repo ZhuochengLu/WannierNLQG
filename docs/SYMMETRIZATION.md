@@ -8,7 +8,7 @@ Projection requires exactly one explicit TB input or Packed Hamiltonian/position
 
 The expert auxiliary-input routes retain their existing pair-Wigner--Seitz and operator-generation conventions. EIG/MMN are a pair, and spin/derivative inputs require their matching CHK/gauge data. These interfaces do not qualify arbitrary spinor or augmentation-aware material data. Full uIu generation is the separate Wannierization workflow; projection does not invent missing source operators.
 
-The Symmetrization extension activates through `HDF5 + JSON3 + EzXML`. Operation detection calls the qualified Foundation port `detect_tb_compatibility_symmetry_operations`; its loader owns Spglib access. `symmetry_detection_backend_provenance` reports the backend without introducing a direct upward dependency. Projection uses named Foundation, WannierProjection and MatrixElements integration ports. Its include-only validation, sewing, projection, persistence and workflow components retain their numerical ownership boundaries.
+The Symmetrization extension activates through `HDF5 + JSON3 + EzXML`. Operation detection calls the qualified Foundation port `detect_tb_compatibility_symmetry_operations`; its loader owns Spglib access. `symmetry_detection_backend_provenance` reports the backend without introducing a direct upward dependency. Projection uses named Foundation, WannierProjection and MatrixElements integration ports, while its validation, projection, persistence and workflow modules retain their numerical ownership boundaries.
 
 ## 2. Configuration reference
 
@@ -71,12 +71,14 @@ The Symmetrization extension activates through `HDF5 + JSON3 + EzXML`. Operation
 | mp_grid | explicit positive three-entry mesh for WIN-free projection |
 | input_operator_bundle_file | Packed Hamiltonian/position input, mutually exclusive with tb_file and auxiliary regeneration files |
 | geometry_source_states | internal actual source-lifetime observations captured by the resolver; not a TOML qualification credential |
+| response_symmetry_file | optional Format-1 response-symmetry JSON output bound to the symmetrized model bundle and carrying `symmetry.wannier_representation` |
+| response_symmetry_representation_storage | storage layout for `symmetry.wannier_representation`: `:inline` (default) or `:sidecar` (SHA-256-bound sibling JSON) |
 
 ## 3. Entry and actual outputs
 
 For normalized TOML use `Runtime.read_task_input` and `Runtime.run_task_input` with an explicit fresh `record_directory`. Relative input paths are resolved from the TOML document. The selected workflow is projection-only `symmetrization`; `gauge_aware` configuration, execution and templates have been removed and are not silently reinterpreted as projection.
 
-The existing expert workflow writes the configured projected Wannier TB file, mathematical Packed model, an ancillary report (the default is `wannier_symmetrization.json`) and `SHA256SUMS`. The normalized Sym entry still calls that workflow and also writes its explicit resolution/provenance records. This is the actual current behavior, not a claim that Sym already implements the normal Wannierization `model.h5` / `model.out` / `model.json` output set. Reports and transport checksums do not grant mathematical model admission or physical qualification. Explicit scientific exports are distinct from ordinary workflow bookkeeping; no output API is changed by this documentation update.
+The existing expert workflow writes the configured projected Wannier TB file, mathematical Packed model, an ancillary report (the default is `wannier_symmetrization.json`) and `SHA256SUMS`. When `response_symmetry_file` is supplied in `SymmetrizationConfig`, the workflow also writes a Format-1 `response_symmetry.json` bound to the output Packed model SHA-256 and populated with `symmetry.wannier_representation` (either `:inline` or as a SHA-256-verified `:sidecar` JSON), enabling direct whole-domain real-space covariance verification for supported periodic electronic responses. The standalone `write_response_symmetry_artifact` entrypoint accepts the same representation inputs via `wannier_symmetry_plan`, `projection_basis`, `wannier_representation_win_file`, or `include_wannier_representation=true` (for `:win` structures). The normalized Sym entry still calls that workflow and also writes its explicit resolution/provenance records. This is the actual current behavior, not a claim that Sym already implements the normal Wannierization `model.h5` / `model.out` / `model.json` output set. Reports and transport checksums do not grant mathematical model admission or physical qualification. Explicit scientific exports are distinct from ordinary workflow bookkeeping; no output API is changed by this documentation update.
 
 ## 4. Centers, replicas and validation
 

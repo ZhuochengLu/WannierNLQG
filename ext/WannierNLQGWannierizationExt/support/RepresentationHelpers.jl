@@ -1,4 +1,4 @@
-"""Build the k-dependent target representation including center phases."""
+"""Build target center phases through the shared symmetry-foundation implementation."""
 function target_representation(
     plan::WannierSymmetryPlan,
     representation::BandRepresentation,
@@ -6,43 +6,13 @@ function target_representation(
     source_kpoint::Int,
     plan_operation_index::Int = operation_index,
 )
-    target_kpoint = representation.kpoint_map[operation_index, source_kpoint]
-    target_k = @view representation.kpoints_fractional[target_kpoint, :]
-    matrix = copy(@view plan.representation_matrices[:, :, plan_operation_index])
-    for source_wannier in axes(matrix, 2)
-        shift = @view plan.wannier_shifts[:, source_wannier, plan_operation_index]
-        matrix[:, source_wannier] .*= cis(-2.0 * pi * dot(target_k, shift))
-    end
-    return matrix
-end
-
-"""Validate the immutable Wannier-reference parity thresholds."""
-function validate_smv_fletcher_reeves_two_stage_audit_thresholds(
-    thresholds::SMVFletcherReevesTwoStageAuditThresholds,
-)
-    isempty(strip(thresholds.standard_version)) &&
-        throw(ArgumentError("Wannier parity standard_version must not be empty"))
-    thresholds.semantic == "SMV_FLETCHER_REEVES_TWO_STAGE_ORACLE_PARITY_WITH_FROZEN_TOLERANCE" ||
-        throw(ArgumentError("SMV--Fletcher--Reeves audit semantic is unsupported"))
-    thresholds.accepted_step_combination_rule ==
-    "abs_diff <= abs_tol + rel_tol * max(abs(reference), abs(candidate))" ||
-        throw(ArgumentError("unsupported Wannier accepted-step absolute/relative combination rule"))
-    for (name, value) in (
-        ("accepted_step_absolute_tolerance", thresholds.accepted_step_absolute_tolerance),
-        ("accepted_step_relative_tolerance", thresholds.accepted_step_relative_tolerance),
-        ("omega_i_absolute_tolerance_angstrom2", thresholds.omega_i_absolute_tolerance_angstrom2),
-        ("projector_operator_tolerance", thresholds.projector_operator_tolerance),
-        ("maximum_principal_angle_tolerance_rad", thresholds.maximum_principal_angle_tolerance_rad),
-        (
-            "z_to_u_initial_spread_absolute_tolerance_angstrom2",
-            thresholds.z_to_u_initial_spread_absolute_tolerance_angstrom2,
-        ),
-        ("u_nonstep_relative_tolerance", thresholds.u_nonstep_relative_tolerance),
+    return SymmetryFoundation.target_representation(
+        plan,
+        representation,
+        operation_index,
+        source_kpoint,
+        plan_operation_index,
     )
-        isfinite(value) && value > 0.0 ||
-            throw(ArgumentError("$(name) must be positive and finite"))
-    end
-    return nothing
 end
 
 """Materialize complete-block outer and frozen masks from energies."""

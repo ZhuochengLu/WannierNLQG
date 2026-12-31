@@ -274,6 +274,396 @@ end
     end
     @test errors[2] < errors[1]/3
     @test errors[3] < errors[2]/3
+    # P1-08 & P2-02: validate k-point/stencil bounds before @inbounds and restore central slot on error.
+    valid_vectors = C.finite_difference_step_matrix(model, 0.01)
+    @test_throws DimensionMismatch R.quantum_metric_dipole_component!(
+        gws,
+        model,
+        [0.073, 0.0, 0.0, 0.5],
+        zeros(4, 3),
+        [1],
+        [1, 1, 1],
+        0.01,
+        0.001,
+        1,
+        3,
+    )
+    @test_throws DimensionMismatch R.quantum_metric_dipole_component!(
+        gws,
+        model,
+        [0.073, 0.0],
+        valid_vectors,
+        [1],
+        [1, 1, 1],
+        0.01,
+        0.001,
+        1,
+        3,
+    )
+    @test_throws BoundsError R.quantum_metric_dipole_component!(
+        gws,
+        model,
+        k,
+        valid_vectors,
+        [1],
+        [1, 1, 4],
+        0.01,
+        0.001,
+        1,
+        3,
+    )
+    @test_throws BoundsError R.quantum_christoffel_symbol_component!(
+        gws,
+        model,
+        k,
+        valid_vectors,
+        [1],
+        [1, 1, 4],
+        0.01,
+        0.001,
+        1,
+        3,
+    )
+    @test_throws BoundsError R.berry_curvature_dipole_component!(
+        gws,
+        model,
+        k,
+        valid_vectors,
+        [1],
+        [1, 1, 4],
+        0.01,
+        0.001,
+        1,
+        3,
+    )
+    @test_throws BoundsError R.quantum_metric_quadrupole_component!(
+        gws,
+        model,
+        k,
+        valid_vectors,
+        [1],
+        [1, 1, 1, 4],
+        0.01,
+        0.001,
+        1,
+        3,
+    )
+    @test_throws BoundsError R.berry_curvature_quadrupole_component!(
+        gws,
+        model,
+        k,
+        valid_vectors,
+        [1],
+        [1, 1, 1, 4],
+        0.01,
+        0.001,
+        1,
+        3,
+    )
+    # Physical axes a, b outside 1:3, non-(3,3) stencil matrices, wrong tensor rank, and oversized num_orbitals must reject.
+    @test_throws BoundsError R.quantum_metric_dipole_component!(
+        gws,
+        model,
+        k,
+        valid_vectors,
+        [1],
+        [4, 1, 1],
+        0.01,
+        0.001,
+        1,
+        3,
+    )
+    @test_throws BoundsError R.berry_curvature_dipole_component!(
+        gws,
+        model,
+        k,
+        valid_vectors,
+        [1],
+        [1, 4, 1],
+        0.01,
+        0.001,
+        1,
+        3,
+    )
+    @test_throws BoundsError R.quantum_metric_quadrupole_component!(
+        gws,
+        model,
+        k,
+        valid_vectors,
+        [1],
+        [4, 1, 1, 1],
+        0.01,
+        0.001,
+        1,
+        3,
+    )
+    @test_throws BoundsError R.berry_curvature_quadrupole_component!(
+        gws,
+        model,
+        k,
+        valid_vectors,
+        [1],
+        [1, 4, 1, 1],
+        0.01,
+        0.001,
+        1,
+        3,
+    )
+    @test_throws DimensionMismatch R.quantum_metric_dipole_component!(
+        gws,
+        model,
+        k,
+        zeros(3, 4),
+        [1],
+        [1, 1, 1],
+        0.01,
+        0.001,
+        1,
+        3,
+    )
+    @test_throws DimensionMismatch R.quantum_metric_dipole_component!(
+        gws,
+        model,
+        k,
+        valid_vectors,
+        [1],
+        [1, 1],
+        0.01,
+        0.001,
+        1,
+        3,
+    )
+    @test_throws DimensionMismatch R.quantum_metric_dipole_component!(
+        gws,
+        model,
+        k,
+        valid_vectors,
+        [1],
+        [1, 1, 1],
+        0.01,
+        0.001,
+        5,
+        3,
+    )
+    @test_throws BoundsError R.quantum_metric_group_sum_component(data, [1], [4, 1], 1)
+    @test_throws BoundsError R.berry_curvature_group_sum_component(data, [1], [1, 4], 1)
+    @test_throws DimensionMismatch R.quantum_metric_group_sum_component(data, [1], [1, 1], 5)
+    @test_throws DimensionMismatch R.berry_curvature_group_sum_component(data, [1], [1, 1], 5)
+    # P1-15: 1D and 2D workspaces (spatial_dimension < 3) must work for valid in-dimension axes
+    # and reject axes exceeding actual workspace storage or mismatched spatial_dimension.
+    for sdim in (1, 2)
+        plan_ld = M.compile_matrix_plan(
+            M.MatrixElementRequest(
+                M.BERRY_CONNECTION,
+                M.WANNIER_CURVATURE;
+                spatial_dimension = sdim,
+            ),
+        )
+        mws_ld = M.MatrixElementWorkspace(model, plan_ld)
+        M.prepare_real_space!(mws_ld, model)
+        M.compute_kpoint!(mws_ld, model, k)
+        gws_ld = R.make_conventional_quantum_geometry_workspace(
+            1,
+            model.num_r_vectors,
+            sdim,
+            1;
+            matrix_elements = mws_ld,
+            central_data = mws_ld.data,
+        )
+        gws_ld.metric_contribution = :internal
+        ax_hi = sdim
+        @test isfinite(
+            real(
+                R.quantum_metric_group_sum_component(
+                    mws_ld.data,
+                    [1],
+                    [1, ax_hi],
+                    1;
+                    contribution = :internal,
+                ),
+            ),
+        )
+        @test isfinite(real(R.berry_curvature_group_sum_component(mws_ld.data, [1], [1, ax_hi], 1)))
+        @test isfinite(
+            real(
+                R.quantum_christoffel_symbol_component!(
+                    gws_ld,
+                    model,
+                    k,
+                    valid_vectors,
+                    [1],
+                    [1, ax_hi, 1],
+                    0.01,
+                    0.001,
+                    1,
+                    sdim,
+                ),
+            ),
+        )
+        @test isfinite(
+            real(
+                R.quantum_metric_dipole_component!(
+                    gws_ld,
+                    model,
+                    k,
+                    valid_vectors,
+                    [1],
+                    [1, ax_hi, 1],
+                    0.01,
+                    0.001,
+                    1,
+                    sdim,
+                ),
+            ),
+        )
+        @test isfinite(
+            real(
+                R.berry_curvature_dipole_component!(
+                    gws_ld,
+                    model,
+                    k,
+                    valid_vectors,
+                    [1],
+                    [1, ax_hi, 1],
+                    0.01,
+                    0.001,
+                    1,
+                    sdim,
+                ),
+            ),
+        )
+        @test isfinite(
+            real(
+                R.quantum_metric_quadrupole_component!(
+                    gws_ld,
+                    model,
+                    k,
+                    valid_vectors,
+                    [1],
+                    [1, ax_hi, 1, ax_hi],
+                    0.01,
+                    0.001,
+                    1,
+                    sdim,
+                ),
+            ),
+        )
+        @test isfinite(
+            real(
+                R.berry_curvature_quadrupole_component!(
+                    gws_ld,
+                    model,
+                    k,
+                    valid_vectors,
+                    [1],
+                    [1, ax_hi, 1, ax_hi],
+                    0.01,
+                    0.001,
+                    1,
+                    sdim,
+                ),
+            ),
+        )
+        oob_axis = sdim + 1
+        @test_throws BoundsError R.quantum_metric_group_sum_component(
+            mws_ld.data,
+            [1],
+            [oob_axis, 1],
+            1,
+        )
+        @test_throws BoundsError R.berry_curvature_group_sum_component(
+            mws_ld.data,
+            [1],
+            [1, oob_axis],
+            1,
+        )
+        @test_throws BoundsError R.quantum_metric_dipole_component!(
+            gws_ld,
+            model,
+            k,
+            valid_vectors,
+            [1],
+            [oob_axis, 1, 1],
+            0.01,
+            0.001,
+            1,
+            sdim,
+        )
+        @test_throws BoundsError R.berry_curvature_quadrupole_component!(
+            gws_ld,
+            model,
+            k,
+            valid_vectors,
+            [1],
+            [1, oob_axis, 1, 1],
+            0.01,
+            0.001,
+            1,
+            sdim,
+        )
+        @test_throws BoundsError R.quantum_christoffel_symbol_component!(
+            gws_ld,
+            model,
+            k,
+            valid_vectors,
+            [1],
+            [1, 1, oob_axis],
+            0.01,
+            0.001,
+            1,
+            sdim,
+        )
+        @test_throws DimensionMismatch R.quantum_metric_dipole_component!(
+            gws_ld,
+            model,
+            k,
+            valid_vectors,
+            [1],
+            [1, 1, 1],
+            0.01,
+            0.001,
+            1,
+            oob_axis,
+        )
+    end
+    d_before = R.quantum_metric_dipole_component!(
+        gws,
+        model,
+        k,
+        valid_vectors,
+        [1],
+        [1, 1, 1],
+        0.01,
+        0.001,
+        1,
+        3,
+    )
+    @test_throws Exception R.quantum_metric_dipole_component!(
+        gws,
+        model,
+        k,
+        valid_vectors,
+        [0],
+        [1, 1, 1],
+        0.01,
+        0.001,
+        1,
+        3,
+    )
+    @test gws.data === gws.central_data
+    d_after = R.quantum_metric_dipole_component!(
+        gws,
+        model,
+        k,
+        valid_vectors,
+        [1],
+        [1, 1, 1],
+        0.01,
+        0.001,
+        1,
+        3,
+    )
+    @test d_after == d_before
     bare=M.MatrixElementWorkspace(model, plan);
     M.prepare_real_space!(bare, model);
     M.compute_kpoint!(bare, model, k)

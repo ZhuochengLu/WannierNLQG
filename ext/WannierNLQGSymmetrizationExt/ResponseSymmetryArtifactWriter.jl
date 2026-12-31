@@ -1,4 +1,5 @@
 const RESPONSE_SYMMETRY_ARTIFACT_SCHEMA = "wanniernlqg.response-symmetry/1.0"
+const WANNIER_REPRESENTATION_SCHEMA = "wanniernlqg.wannier-representation/1.0"
 const RESPONSE_ATOM_FRACTIONAL_TOLERANCE = 1.0e-5
 const RESPONSE_MAGNETIC_MOMENT_ABSOLUTE_TOLERANCE = 1.0e-8
 const RESPONSE_MAGNETIC_MOMENT_RELATIVE_TOLERANCE = 1.0e-8
@@ -178,7 +179,7 @@ function _response_artifact_structure(
     end
     if format == :win
         input = read_wannier_win(source)
-        return crystal_structure(input; magnetic_moments_cartesian), format, nothing, nothing
+        return crystal_structure(input; magnetic_moments_cartesian), format, nothing, nothing, input
     elseif format == :poscar
         structural_poscar = read_poscar_structure(source)
         vasp_state = if vasp_magnetic_input_file === nothing
@@ -206,7 +207,7 @@ function _response_artifact_structure(
             structural_poscar.positions_fractional;
             magnetic_moments_cartesian = moments,
         )
-        return structure, format, nothing, vasp_state
+        return structure, format, nothing, vasp_state, nothing
     end
     structure, atomic_type_labels, type_labels = _read_response_qe_structure(source)
     moments = if magnetic_moments_cartesian !== nothing
@@ -228,6 +229,7 @@ function _response_artifact_structure(
     ),
     format,
     atomic_type_labels,
+    nothing,
     nothing
 end
 
@@ -638,6 +640,45 @@ function _response_cartesian_rotation_check(
     )
 end
 
+# Match one explicit subgroup operation list against a detected Seitz inventory.
+function _select_response_subgroup_operations(
+    full_operations::Vector{SymmetryOperation},
+    selected_operations::Vector{SymmetryOperation},
+    translation_tolerance::Float64,
+)
+    isempty(selected_operations) &&
+        throw(ArgumentError("response symmetry subgroup operation selection cannot be empty"))
+    matched = SymmetryOperation[]
+    seen_indices = Set{Int}()
+    for (sel_idx, target) in enumerate(selected_operations)
+        best_index = 0
+        best_residual = Inf
+        for (inv_idx, candidate) in enumerate(full_operations)
+            candidate.antiunitary == target.antiunitary || continue
+            candidate.rotation_fractional == target.rotation_fractional || continue
+            delta_t = candidate.translation_fractional .- target.translation_fractional
+            residual = maximum(abs, delta_t .- round.(delta_t))
+            if residual <= translation_tolerance && residual < best_residual
+                best_residual = residual
+                best_index = inv_idx
+            end
+        end
+        best_index > 0 || throw(
+            ArgumentError(
+                "selected subgroup operation $(sel_idx) is not present in the detected magnetic space group",
+            ),
+        )
+        best_index in seen_indices && throw(
+            ArgumentError(
+                "selected subgroup contains duplicate space-group operation $(best_index)",
+            ),
+        )
+        push!(seen_indices, best_index)
+        push!(matched, full_operations[best_index])
+    end
+    return matched
+end
+
 # Compare magnetic operation sets across an explicit Spglib tolerance scan.
 function _response_tolerance_stability_check(
     structure::CrystalStructure,
@@ -646,8 +687,11 @@ function _response_tolerance_stability_check(
     include_time_reversal::Bool,
     cartesian_rotation_policy::Symbol,
     maximum_cartesian_rotation_correction::Float64,
+    selected_operation_keys::Union{Nothing, Vector{String}} = nothing,
 )
     central_keys = sort(canonical_band_operation_key.(central.operations))
+    required_subgroup_keys =
+        selected_operation_keys === nothing ? nothing : Set(selected_operation_keys)
     rows = Dict{String, Any}[]
     stable = true
     for tolerance in tolerances
@@ -666,7 +710,10 @@ function _response_tolerance_stability_check(
         matches =
             inventory.msg_type == central.msg_type &&
             inventory.uni_number == central.uni_number &&
-            keys == central_keys
+            (
+                required_subgroup_keys === nothing ? keys == central_keys :
+                issubset(required_subgroup_keys, Set(keys))
+            )
         stable &= matches
         push!(
             rows,
@@ -683,106 +730,385 @@ function _response_tolerance_stability_check(
             ),
         )
     end
-    return Dict(
+    result = Dict{String, Any}(
         "pass" => stable,
         "status" => stable ? "PASS" : "FAIL",
         "central_spglib_symprec_angstrom" => central.symmetry_tolerance,
         "operation_identity" => "full_Seitz_rotation_translation_antiunitary",
         "samples" => rows,
     )
+    if required_subgroup_keys !== nothing
+        result["subgroup_scoped"] = true
+    end
+    return result
 end
 
-"""
-Write a public schema-1.0 response-symmetry artifact with the complete qualification contract without modifying its inputs.
-
-Spglib distances are expressed in Angstrom. POSCAR remains authoritative for
-lattice, species, atom positions, and atom ordering. INCAR MAGMOM values are
-recorded as initial moments, never as self-consistent local moments. The writer
-performs structural, magnetic, group, tolerance-stability, and Cartesian-action
-checks only; a manual integrand status is retained as an external claim and
-cannot make the unsealed artifact production eligible.
-"""
-function write_response_symmetry_artifact(
-    output_file::AbstractString;
-    structure_file::AbstractString,
-    model_file::AbstractString,
-    structure_format::Symbol = :auto,
-    magnetic_moments_cartesian = nothing,
-    qe_magnetic_input_file::Union{Nothing, AbstractString} = nothing,
-    vasp_magnetic_input_file::Union{Nothing, AbstractString} = nothing,
-    collinear_axis_cartesian = nothing,
-    include_time_reversal::Bool = true,
-    spglib_symprec_angstrom::Union{Nothing, Real} = nothing,
-    symmetry_tolerance::Union{Nothing, Real} = nothing,
-    spglib_stability_scan_angstrom = nothing,
-    fractional_mapping_tolerance::Real = RESPONSE_ATOM_FRACTIONAL_TOLERANCE,
-    seitz_translation_tolerance::Real = RESPONSE_SEITZ_TRANSLATION_TOLERANCE,
-    magnetic_moment_absolute_tolerance::Real = RESPONSE_MAGNETIC_MOMENT_ABSOLUTE_TOLERANCE,
-    magnetic_moment_relative_tolerance::Real = RESPONSE_MAGNETIC_MOMENT_RELATIVE_TOLERANCE,
-    cartesian_rotation_policy::Symbol = :group_invariant_metric,
-    maximum_cartesian_rotation_correction::Real = DEFAULT_MAXIMUM_CARTESIAN_ROTATION_CORRECTION,
-    integrand_covariance_status::AbstractString = "NOT_RUN",
-    covariance_max_relative_residual::Union{Nothing, Real} = nothing,
-    covariance_tolerance::Real = 1.0e-10,
-    overwrite::Bool = false,
+# Serialize Wannier orbital representations aligned to the deduplicated point-group operations.
+function _wannier_representation_payload(
+    plan::WannierSymmetryPlan,
+    point_operations::Vector{SymmetryOperation};
+    format::Symbol = :sparse_triplets_v1,
+    translation_tolerance::Float64 = RESPONSE_SEITZ_TRANSLATION_TOLERANCE,
+    entry_tolerance::Float64 = 1.0e-14,
 )
-    output = abspath(output_file)
+    format in (:sparse_triplets_v1, :dense_real_imag_v1) || throw(
+        ArgumentError(
+            "wannier_representation_format must be :sparse_triplets_v1 or :dense_real_imag_v1",
+        ),
+    )
+    num_orbitals = size(plan.representation_matrices, 1)
+    num_orbitals > 0 || throw(ArgumentError("WannierSymmetryPlan must have positive orbital count"))
+    identity_orbitals = Matrix{ComplexF64}(I, num_orbitals, num_orbitals)
+
+    candidates_by_key = Dict{Tuple{Tuple, Bool}, Vector{Int}}()
+    for op_index in plan.operation_indices
+        plan_op = plan.operations[op_index]
+        key = (Tuple(vec(plan_op.rotation_fractional)), plan_op.antiunitary)
+        push!(get!(candidates_by_key, key, Int[]), op_index)
+    end
+
+    encoded_operations = Dict{String, Any}[]
+    for (point_index, op) in enumerate(point_operations)
+        key = (Tuple(vec(op.rotation_fractional)), op.antiunitary)
+        candidates = get(candidates_by_key, key, Int[])
+        isempty(candidates) && throw(
+            ArgumentError(
+                "WannierSymmetryPlan is missing point operation $(point_index) for wannier_representation serialization",
+            ),
+        )
+        matched_index = 0
+        matched_int_shift = zeros(Int, 3)
+        best_residual = Inf
+        for op_index in candidates
+            plan_op = plan.operations[op_index]
+            delta_t = op.translation_fractional .- plan_op.translation_fractional
+            int_shift = round.(Int, delta_t)
+            residual = maximum(abs, delta_t .- int_shift)
+            if residual <= translation_tolerance && residual < best_residual
+                best_residual = residual
+                matched_index = op_index
+                matched_int_shift = int_shift
+            end
+        end
+        matched_index > 0 || throw(
+            ArgumentError(
+                "WannierSymmetryPlan has no Seitz-translation-compatible match for point operation $(point_index)",
+            ),
+        )
+        dmat = Matrix{ComplexF64}(@view plan.representation_matrices[:, :, matched_index])
+        unitarity_err = norm(dmat' * dmat - identity_orbitals)
+        (isfinite(unitarity_err) && unitarity_err <= 1.0e-6) || throw(
+            ArgumentError(
+                "WannierSymmetryPlan matrix for point operation $(point_index) is not unitary (residual=$(unitarity_err))",
+            ),
+        )
+        shifts = Matrix{Int}(@view plan.wannier_shifts[:, :, matched_index]) .+ matched_int_shift
+        entry = Dict{String, Any}(
+            "rotation_fractional" => _response_artifact_matrix_rows(op.rotation_fractional),
+            "translation_fractional" => Float64.(op.translation_fractional),
+            "antiunitary" => op.antiunitary,
+            "wannier_shifts" => _response_artifact_matrix_rows(shifts),
+        )
+        if format == :sparse_triplets_v1
+            triplets = Any[]
+            for column in 1:num_orbitals, row in 1:num_orbitals
+                value = dmat[row, column]
+                abs(value) > entry_tolerance &&
+                    push!(triplets, Any[row, column, real(value), imag(value)])
+            end
+            entry["entries"] = triplets
+        else
+            entry["real"] = _response_artifact_matrix_rows(real.(dmat))
+            entry["imag"] = _response_artifact_matrix_rows(imag.(dmat))
+        end
+        push!(encoded_operations, entry)
+    end
+    return Dict{String, Any}(
+        "schema" => WANNIER_REPRESENTATION_SCHEMA,
+        "format" => string(format),
+        "num_orbitals" => num_orbitals,
+        "operations" => encoded_operations,
+    )
+end
+
+# Serialize one JSON payload to canonical UTF-8 bytes with trailing newline.
+function _serialize_response_artifact_json_bytes(payload)::Vector{UInt8}
+    buffer = IOBuffer()
+    JSON3.pretty(buffer, payload)
+    write(buffer, '\n')
+    return take!(buffer)
+end
+
+# Atomically write raw bytes with an explicit overwrite contract.
+function _write_response_artifact_bytes(path::String, bytes::Vector{UInt8}; overwrite::Bool)
+    isdir(path) && throw(ArgumentError("output path is an existing directory: $(path)"))
+    mkpath(dirname(path))
+    temporary, io = mktemp(dirname(path); cleanup = false)
+    try
+        write(io, bytes)
+        close(io)
+        mv(temporary, path; force = overwrite)
+    catch
+        isopen(io) && close(io)
+        isfile(temporary) && rm(temporary; force = true)
+        rethrow()
+    end
+    return path
+end
+
+# Atomically write a standalone JSON payload with an explicit overwrite contract.
+function _write_response_artifact_json(path::String, payload; overwrite::Bool)
+    return _write_response_artifact_bytes(
+        path,
+        _serialize_response_artifact_json_bytes(payload);
+        overwrite,
+    )
+end
+
+# Resolve the default sidecar JSON path adjacent to one response-symmetry artifact.
+function _default_wannier_representation_sidecar_path(output_artifact_path::AbstractString)
+    base, _ = splitext(abspath(output_artifact_path))
+    return base * ".wannier_representation.json"
+end
+
+# Prepare an inline payload or staged SHA-256-bound sidecar reference without committing disk state yet.
+function _prepare_wannier_representation_entry(
+    output_artifact_path::String,
+    rep_payload::Dict{String, Any};
+    storage::Symbol,
+    sidecar_file::Union{Nothing, AbstractString},
+    overwrite::Bool,
+)
+    storage in (:inline, :sidecar) ||
+        throw(ArgumentError("wannier_representation_storage must be :inline or :sidecar"))
+    use_sidecar = storage == :sidecar || sidecar_file !== nothing
+    if !use_sidecar
+        return (entry = rep_payload, sidecar_path = nothing, sidecar_bytes = nothing)
+    end
+    canonical_output = _canonical_path_for_identity(output_artifact_path)
+    sidecar_path =
+        sidecar_file === nothing ? _default_wannier_representation_sidecar_path(canonical_output) :
+        _canonical_path_for_identity(sidecar_file)
+    _same_filesystem_target(sidecar_path, canonical_output) && throw(
+        ArgumentError("wannier_representation_file must differ from response symmetry output_file"),
+    )
+    (ispath(sidecar_path) || islink(sidecar_path)) &&
+        !overwrite &&
+        throw(ArgumentError("wannier representation sidecar already exists: $(sidecar_path)"))
+    sidecar_bytes = _serialize_response_artifact_json_bytes(rep_payload)
+    digest = bytes2hex(SHA.sha256(sidecar_bytes))
+    raw_reference = relpath(sidecar_path, dirname(canonical_output))
+    reference = Sys.iswindows() ? replace(raw_reference, '\\' => '/') : raw_reference
+    return (
+        entry = Dict{String, Any}("file" => reference, "sha256" => digest),
+        sidecar_path = sidecar_path,
+        sidecar_bytes = sidecar_bytes,
+    )
+end
+
+# Materialize an inline payload or SHA-256-bound sidecar reference for symmetry.wannier_representation.
+function _materialize_wannier_representation_entry(
+    output_artifact_path::String,
+    rep_payload::Dict{String, Any};
+    storage::Symbol,
+    sidecar_file::Union{Nothing, AbstractString},
+    overwrite::Bool,
+)
+    staged = _prepare_wannier_representation_entry(
+        output_artifact_path,
+        rep_payload;
+        storage,
+        sidecar_file,
+        overwrite,
+    )
+    if staged.sidecar_path !== nothing
+        _write_response_artifact_bytes(
+            staged.sidecar_path,
+            something(staged.sidecar_bytes);
+            overwrite,
+        )
+    end
+    return (entry = staged.entry, sidecar_path = staged.sidecar_path)
+end
+
+# Commit main artifact JSON and optional sidecar JSON together, rolling back sidecar on failure.
+function _commit_response_artifact_pair(output::String, payload, rep_staged; overwrite::Bool)
     ispath(output) &&
         !overwrite &&
         throw(ArgumentError("response symmetry artifact already exists: $(output)"))
-    model = abspath(model_file)
-    isfile(model) || throw(ArgumentError("model file does not exist: $(model)"))
-
-    tolerance = resolve_spglib_symprec_angstrom(; spglib_symprec_angstrom, symmetry_tolerance)
-    fractional_threshold = Float64(fractional_mapping_tolerance)
-    seitz_threshold = Float64(seitz_translation_tolerance)
-    moment_absolute_threshold = Float64(magnetic_moment_absolute_tolerance)
-    moment_relative_threshold = Float64(magnetic_moment_relative_tolerance)
-    correction_limit = Float64(maximum_cartesian_rotation_correction)
-    covariance_threshold = Float64(covariance_tolerance)
-    for (name, value) in (
-        ("fractional_mapping_tolerance", fractional_threshold),
-        ("seitz_translation_tolerance", seitz_threshold),
-        ("magnetic_moment_absolute_tolerance", moment_absolute_threshold),
-        ("magnetic_moment_relative_tolerance", moment_relative_threshold),
-        ("maximum_cartesian_rotation_correction", correction_limit),
-        ("covariance_tolerance", covariance_threshold),
-    )
-        isfinite(value) && value > 0.0 ||
-            throw(ArgumentError("$(name) must be positive and finite"))
+    main_bytes = _serialize_response_artifact_json_bytes(payload)
+    sidecar_path = rep_staged === nothing ? nothing : rep_staged.sidecar_path
+    if sidecar_path === nothing
+        _write_response_artifact_bytes(output, main_bytes; overwrite)
+        return nothing
     end
-    policy = resolve_cartesian_rotation_policy(cartesian_rotation_policy, nothing)
+    had_previous_sidecar = isfile(sidecar_path)
+    previous_sidecar_bytes = had_previous_sidecar ? read(sidecar_path) : nothing
+    sidecar_written = false
+    try
+        _write_response_artifact_bytes(sidecar_path, something(rep_staged.sidecar_bytes); overwrite)
+        sidecar_written = true
+        _write_response_artifact_bytes(output, main_bytes; overwrite)
+    catch
+        if sidecar_written
+            try
+                if had_previous_sidecar && previous_sidecar_bytes !== nothing
+                    _write_response_artifact_bytes(
+                        sidecar_path,
+                        previous_sidecar_bytes;
+                        overwrite = true,
+                    )
+                else
+                    ispath(sidecar_path) && rm(sidecar_path; force = true)
+                end
+            catch
+            end
+        end
+        rethrow()
+    end
+    return nothing
+end
 
-    external_covariance_status = uppercase(strip(String(integrand_covariance_status)))
-    external_covariance_status in ("PASS", "FAIL", "NOT_RUN") ||
-        throw(ArgumentError("integrand_covariance_status must be PASS, FAIL, or NOT_RUN"))
-    external_covariance_residual =
-        covariance_max_relative_residual === nothing ? nothing :
-        Float64(covariance_max_relative_residual)
-    external_covariance_residual === nothing ||
-        (isfinite(external_covariance_residual) && external_covariance_residual >= 0.0) ||
-        throw(ArgumentError("covariance_max_relative_residual must be finite and non-negative"))
-    external_covariance_status == "PASS" &&
-        external_covariance_residual === nothing &&
-        throw(ArgumentError("external integrand covariance PASS requires a residual"))
-
-    structure, resolved_format, atomic_type_labels, vasp_state = _response_artifact_structure(
-        structure_file,
-        structure_format,
-        magnetic_moments_cartesian,
-        qe_magnetic_input_file,
-        vasp_magnetic_input_file,
-        collinear_axis_cartesian,
+# Resolve an optional WannierSymmetryPlan for response-symmetry artifact serialization.
+function _resolve_response_artifact_wannier_plan(
+    point_operations::Vector{SymmetryOperation},
+    parsed_win::Union{Nothing, WannierWinData},
+    resolved_format::Symbol;
+    wannier_symmetry_plan::Union{Nothing, WannierSymmetryPlan},
+    projection_basis::Union{Nothing, WannierProjectionBasis},
+    wannier_representation_win_file::Union{Nothing, AbstractString},
+    include_wannier_representation::Bool,
+    wannier_representation_file::Union{Nothing, AbstractString},
+    representation_tolerance::Float64,
+)
+    explicit_count =
+        Int(wannier_symmetry_plan !== nothing) +
+        Int(projection_basis !== nothing) +
+        Int(wannier_representation_win_file !== nothing)
+    explicit_count > 1 && throw(
+        ArgumentError(
+            "provide at most one of wannier_symmetry_plan, projection_basis, or wannier_representation_win_file",
+        ),
     )
-    inventory = detect_magnetic_symmetry_inventory(
+    requested =
+        explicit_count == 1 ||
+        include_wannier_representation ||
+        wannier_representation_file !== nothing
+    !requested && return nothing
+    wannier_symmetry_plan !== nothing && return wannier_symmetry_plan
+    if projection_basis !== nothing
+        return build_wannier_symmetry_plan(
+            projection_basis,
+            point_operations;
+            tolerance = representation_tolerance,
+        )
+    end
+    win_data = if wannier_representation_win_file !== nothing
+        win_path = abspath(wannier_representation_win_file)
+        isfile(win_path) ||
+            throw(ArgumentError("wannier_representation_win_file does not exist: $(win_path)"))
+        read_wannier_win(win_path)
+    elseif parsed_win !== nothing
+        parsed_win
+    else
+        throw(
+            ArgumentError(
+                "wannier_representation requires wannier_symmetry_plan, projection_basis, wannier_representation_win_file, or a :win structure_file",
+            ),
+        )
+    end
+    basis = build_wannier_projection_basis(win_data; tolerance = representation_tolerance)
+    return build_wannier_symmetry_plan(
+        basis,
+        point_operations;
+        tolerance = representation_tolerance,
+    )
+end
+
+# Assemble and write a schema-1.0 response-symmetry artifact from an already-resolved CrystalStructure.
+function _write_response_symmetry_artifact_core(
+    output::String,
+    model::String,
+    structure::CrystalStructure,
+    structure_provenance::Dict{String, Any},
+    resolved_format::Symbol,
+    atomic_type_labels,
+    vasp_state,
+    parsed_win::Union{Nothing, WannierWinData};
+    magnetic_moments_cartesian,
+    qe_magnetic_input_file::Union{Nothing, AbstractString},
+    vasp_magnetic_input_file::Union{Nothing, AbstractString},
+    include_time_reversal::Bool,
+    tolerance::Float64,
+    spglib_stability_scan_angstrom,
+    fractional_threshold::Float64,
+    seitz_threshold::Float64,
+    moment_absolute_threshold::Float64,
+    moment_relative_threshold::Float64,
+    policy::Symbol,
+    correction_limit::Float64,
+    external_covariance_status::String,
+    external_covariance_residual::Union{Nothing, Float64},
+    covariance_threshold::Float64,
+    wannier_symmetry_plan::Union{Nothing, WannierSymmetryPlan},
+    projection_basis::Union{Nothing, WannierProjectionBasis},
+    wannier_representation_win_file::Union{Nothing, AbstractString},
+    include_wannier_representation::Bool,
+    wannier_representation_storage::Symbol,
+    wannier_representation_file::Union{Nothing, AbstractString},
+    wannier_representation_format::Symbol,
+    representation_threshold::Float64,
+    selected_operations::Union{Nothing, Vector{SymmetryOperation}} = nothing,
+    protected_input_paths::Vector{String} = String[],
+    overwrite::Bool,
+)
+    ispath(output) &&
+        !overwrite &&
+        throw(ArgumentError("response symmetry artifact already exists: $(output)"))
+    prospective_sidecar =
+        if wannier_representation_storage == :sidecar || wannier_representation_file !== nothing
+            wannier_representation_file === nothing ?
+            _default_wannier_representation_sidecar_path(output) :
+            abspath(wannier_representation_file)
+        else
+            nothing
+        end
+    all_protected_inputs = String[model, protected_input_paths...]
+    qe_magnetic_input_file === nothing ||
+        push!(all_protected_inputs, abspath(qe_magnetic_input_file))
+    vasp_magnetic_input_file === nothing ||
+        push!(all_protected_inputs, abspath(vasp_magnetic_input_file))
+    wannier_representation_win_file === nothing ||
+        push!(all_protected_inputs, abspath(wannier_representation_win_file))
+    _validate_disjoint_io_paths(
+        all_protected_inputs,
+        (output, prospective_sidecar);
+        overwrite = true,
+    )
+    full_inventory = detect_magnetic_symmetry_inventory(
         structure;
         include_time_reversal,
         spglib_symprec_angstrom = tolerance,
         cartesian_rotation_policy = policy,
         maximum_cartesian_rotation_correction = correction_limit,
     )
-    point_operations, point_sources = _deduplicate_response_point_operations(inventory.operations)
-    space_group_checks = _response_seitz_group_checks(inventory.operations, seitz_threshold)
+    active_operations = if selected_operations === nothing
+        full_inventory.operations
+    else
+        _select_response_subgroup_operations(
+            full_inventory.operations,
+            selected_operations,
+            seitz_threshold,
+        )
+    end
+    is_subgroup =
+        selected_operations !== nothing &&
+        length(active_operations) < length(full_inventory.operations)
+    active_unitary_count = count(operation -> !operation.antiunitary, active_operations)
+    active_antiunitary_count = count(operation -> operation.antiunitary, active_operations)
+
+    point_operations, point_sources = _deduplicate_response_point_operations(active_operations)
+    space_group_checks = _response_seitz_group_checks(active_operations, seitz_threshold)
     point_group_checks = _response_point_group_checks(point_operations)
     space_group_checks["pass"] ||
         throw(ArgumentError("detected Seitz operation set failed identity/inverse/closure"))
@@ -790,13 +1116,13 @@ function write_response_symmetry_artifact(
         throw(ArgumentError("deduplicated magnetic point group failed identity/inverse/closure"))
 
     rotation_data = group_invariant_cartesian_rotation_data(
-        [operation.rotation_fractional for operation in inventory.operations],
+        [operation.rotation_fractional for operation in active_operations],
         structure.lattice,
     )
     cartesian_rotation = _response_cartesian_rotation_check(rotation_data, policy, correction_limit)
     atom_mapping = _response_atom_mapping_check(
         structure,
-        inventory.operations,
+        active_operations,
         fractional_threshold,
         tolerance,
         moment_absolute_threshold,
@@ -814,11 +1140,14 @@ function write_response_symmetry_artifact(
     sort!(unique!(scan_values))
     tolerance_stability = _response_tolerance_stability_check(
         structure,
-        inventory,
+        full_inventory,
         scan_values;
         include_time_reversal,
         cartesian_rotation_policy = policy,
         maximum_cartesian_rotation_correction = correction_limit,
+        selected_operation_keys = is_subgroup ?
+                                  sort(canonical_band_operation_key.(active_operations)) :
+                                  nothing,
     )
 
     warning_messages = String[]
@@ -851,7 +1180,6 @@ function write_response_symmetry_artifact(
         cartesian_rotation["production_pass"]
     downstream_status = structural_pass ? "NOT_RUN" : "NOT_RUN_DOWNSTREAM_BLOCKED"
 
-    structure_source = abspath(structure_file)
     magnetic_source = if magnetic_moments_cartesian !== nothing && vasp_state !== nothing
         "explicit_cartesian_array_consistent_with_vasp_incar"
     elseif magnetic_moments_cartesian !== nothing
@@ -860,17 +1188,75 @@ function write_response_symmetry_artifact(
         "vasp_incar_initial_magmoms"
     elseif qe_magnetic_input_file !== nothing
         "qe_input_starting_magnetization"
+    elseif structure.magnetic_moments_cartesian !== nothing
+        "owned_structure_magnetic_moments"
     else
         "none"
     end
     operation_payloads = [
         _response_operation_payload(operation, [index], rotation_data, policy) for
-        (index, operation) in enumerate(inventory.operations)
+        (index, operation) in enumerate(active_operations)
     ]
     point_operation_payloads = [
         _response_operation_payload(operation, point_sources[index], rotation_data, policy) for
         (index, operation) in enumerate(point_operations)
     ]
+
+    resolved_plan = _resolve_response_artifact_wannier_plan(
+        point_operations,
+        parsed_win,
+        resolved_format;
+        wannier_symmetry_plan,
+        projection_basis,
+        wannier_representation_win_file,
+        include_wannier_representation,
+        wannier_representation_file,
+        representation_tolerance = representation_threshold,
+    )
+    rep_staged = if resolved_plan === nothing
+        nothing
+    else
+        rep_payload = _wannier_representation_payload(
+            resolved_plan,
+            point_operations;
+            format = wannier_representation_format,
+            translation_tolerance = seitz_threshold,
+        )
+        _prepare_wannier_representation_entry(
+            output,
+            rep_payload;
+            storage = wannier_representation_storage,
+            sidecar_file = wannier_representation_file,
+            overwrite,
+        )
+    end
+
+    symmetry_section = Dict{String, Any}(
+        "magnetic" => full_inventory.magnetic,
+        "msg_type" => full_inventory.msg_type,
+        "uni_number" => full_inventory.uni_number,
+        "hall_number" => full_inventory.hall_number,
+        "unitary_operation_count" => active_unitary_count,
+        "antiunitary_operation_count" => active_antiunitary_count,
+        "space_group_operations" => operation_payloads,
+        "point_group_operations" => point_operation_payloads,
+        "checks" => Dict(
+            "identity" => point_group_checks["identity"],
+            "inverse" => point_group_checks["inverse"],
+            "closure" => point_group_checks["closure"],
+            "space_group" => space_group_checks,
+            "point_group" => point_group_checks,
+            "atom_mapping" => atom_mapping,
+            "cartesian_rotation" => cartesian_rotation,
+            "tolerance_stability" => tolerance_stability,
+        ),
+    )
+    if is_subgroup
+        symmetry_section["subgroup_selected"] = true
+    end
+    if rep_staged !== nothing
+        symmetry_section["wannier_representation"] = rep_staged.entry
+    end
 
     external_claim = Dict(
         "status" => external_covariance_status,
@@ -898,11 +1284,7 @@ function write_response_symmetry_artifact(
                 "path" => basename(model),
                 "sha256" => _response_artifact_sha256(model),
             ),
-            "structure" => Dict(
-                "path" => basename(structure_source),
-                "format" => string(resolved_format),
-                "sha256" => _response_artifact_sha256(structure_source),
-            ),
+            "structure" => structure_provenance,
             "qe_magnetic_input" =>
                 qe_magnetic_input_file === nothing ? nothing :
                 Dict(
@@ -953,26 +1335,7 @@ function write_response_symmetry_artifact(
                 structure.magnetic_moments_cartesian === nothing ? nothing :
                 _response_artifact_matrix_rows(transpose(structure.magnetic_moments_cartesian)),
         ),
-        "symmetry" => Dict(
-            "magnetic" => inventory.magnetic,
-            "msg_type" => inventory.msg_type,
-            "uni_number" => inventory.uni_number,
-            "hall_number" => inventory.hall_number,
-            "unitary_operation_count" => inventory.unitary_operation_count,
-            "antiunitary_operation_count" => inventory.antiunitary_operation_count,
-            "space_group_operations" => operation_payloads,
-            "point_group_operations" => point_operation_payloads,
-            "checks" => Dict(
-                "identity" => point_group_checks["identity"],
-                "inverse" => point_group_checks["inverse"],
-                "closure" => point_group_checks["closure"],
-                "space_group" => space_group_checks,
-                "point_group" => point_group_checks,
-                "atom_mapping" => atom_mapping,
-                "cartesian_rotation" => cartesian_rotation,
-                "tolerance_stability" => tolerance_stability,
-            ),
-        ),
+        "symmetry" => symmetry_section,
         "qualification" => Dict(
             "status" => structural_pass ? "PHYSICS_HOLD" : "STRUCTURE_FAIL",
             "engineering_status" => structural_pass ? "STRUCTURE_PASS" : "STRUCTURE_FAIL",
@@ -997,17 +1360,277 @@ function write_response_symmetry_artifact(
             ),
         ),
     )
-    mkpath(dirname(output))
-    temporary, io = mktemp(dirname(output); cleanup = false)
-    try
-        JSON3.pretty(io, payload)
-        write(io, '\n')
-        close(io)
-        mv(temporary, output; force = overwrite)
-    catch
-        isopen(io) && close(io)
-        isfile(temporary) && rm(temporary; force = true)
-        rethrow()
+    _commit_response_artifact_pair(output, payload, rep_staged; overwrite)
+    return (
+        artifact_path = output,
+        sidecar_path = rep_staged === nothing ? nothing : rep_staged.sidecar_path,
+    )
+end
+
+"""
+Write a public schema-1.0 response-symmetry artifact with the complete qualification contract without modifying its inputs.
+
+Spglib distances are expressed in Angstrom. POSCAR remains authoritative for
+lattice, species, atom positions, and atom ordering. INCAR MAGMOM values are
+recorded as initial moments, never as self-consistent local moments. The writer
+performs structural, magnetic, group, tolerance-stability, and Cartesian-action
+checks only; a manual integrand status is retained as an external claim and
+cannot make the unsealed artifact production eligible. When a
+`wannier_symmetry_plan`, `projection_basis`, `wannier_representation_win_file`,
+or `include_wannier_representation=true` (with a `:win` structure) is supplied,
+the writer also emits `symmetry.wannier_representation` inline or as a
+SHA-256-bound sidecar JSON for Path A runtime real-space verification.
+"""
+function write_response_symmetry_artifact(
+    output_file::AbstractString;
+    structure_file::AbstractString,
+    model_file::AbstractString,
+    structure_format::Symbol = :auto,
+    magnetic_moments_cartesian = nothing,
+    qe_magnetic_input_file::Union{Nothing, AbstractString} = nothing,
+    vasp_magnetic_input_file::Union{Nothing, AbstractString} = nothing,
+    collinear_axis_cartesian = nothing,
+    include_time_reversal::Bool = true,
+    spglib_symprec_angstrom::Union{Nothing, Real} = nothing,
+    symmetry_tolerance::Union{Nothing, Real} = nothing,
+    spglib_stability_scan_angstrom = nothing,
+    fractional_mapping_tolerance::Real = RESPONSE_ATOM_FRACTIONAL_TOLERANCE,
+    seitz_translation_tolerance::Real = RESPONSE_SEITZ_TRANSLATION_TOLERANCE,
+    magnetic_moment_absolute_tolerance::Real = RESPONSE_MAGNETIC_MOMENT_ABSOLUTE_TOLERANCE,
+    magnetic_moment_relative_tolerance::Real = RESPONSE_MAGNETIC_MOMENT_RELATIVE_TOLERANCE,
+    cartesian_rotation_policy::Symbol = :group_invariant_metric,
+    maximum_cartesian_rotation_correction::Real = DEFAULT_MAXIMUM_CARTESIAN_ROTATION_CORRECTION,
+    integrand_covariance_status::AbstractString = "NOT_RUN",
+    covariance_max_relative_residual::Union{Nothing, Real} = nothing,
+    covariance_tolerance::Real = 1.0e-10,
+    wannier_symmetry_plan::Union{Nothing, WannierSymmetryPlan} = nothing,
+    projection_basis::Union{Nothing, WannierProjectionBasis} = nothing,
+    wannier_representation_win_file::Union{Nothing, AbstractString} = nothing,
+    include_wannier_representation::Bool = false,
+    wannier_representation_storage::Symbol = :inline,
+    wannier_representation_file::Union{Nothing, AbstractString} = nothing,
+    wannier_representation_format::Symbol = :sparse_triplets_v1,
+    representation_tolerance::Real = 1.0e-7,
+    overwrite::Bool = false,
+)
+    output = _canonical_path_for_identity(output_file)
+    (ispath(output) || islink(output)) &&
+        !overwrite &&
+        throw(ArgumentError("response symmetry artifact already exists: $(output)"))
+    model = _canonical_path_for_identity(model_file)
+    isfile(model) || throw(ArgumentError("model file does not exist: $(model)"))
+    structure_source = _canonical_path_for_identity(structure_file)
+    prospective_sidecar =
+        if wannier_representation_storage == :sidecar || wannier_representation_file !== nothing
+            wannier_representation_file === nothing ?
+            _default_wannier_representation_sidecar_path(output) :
+            _canonical_path_for_identity(wannier_representation_file)
+        else
+            nothing
+        end
+    protected_inputs = String[structure_source, model]
+    qe_magnetic_input_file === nothing ||
+        push!(protected_inputs, _canonical_path_for_identity(qe_magnetic_input_file))
+    vasp_magnetic_input_file === nothing ||
+        push!(protected_inputs, _canonical_path_for_identity(vasp_magnetic_input_file))
+    wannier_representation_win_file === nothing ||
+        push!(protected_inputs, _canonical_path_for_identity(wannier_representation_win_file))
+    _validate_disjoint_io_paths(protected_inputs, (output, prospective_sidecar); overwrite = true)
+
+    tolerance = resolve_spglib_symprec_angstrom(; spglib_symprec_angstrom, symmetry_tolerance)
+    fractional_threshold = Float64(fractional_mapping_tolerance)
+    seitz_threshold = Float64(seitz_translation_tolerance)
+    moment_absolute_threshold = Float64(magnetic_moment_absolute_tolerance)
+    moment_relative_threshold = Float64(magnetic_moment_relative_tolerance)
+    correction_limit = Float64(maximum_cartesian_rotation_correction)
+    covariance_threshold = Float64(covariance_tolerance)
+    representation_threshold = Float64(representation_tolerance)
+    for (name, value) in (
+        ("fractional_mapping_tolerance", fractional_threshold),
+        ("seitz_translation_tolerance", seitz_threshold),
+        ("magnetic_moment_absolute_tolerance", moment_absolute_threshold),
+        ("magnetic_moment_relative_tolerance", moment_relative_threshold),
+        ("maximum_cartesian_rotation_correction", correction_limit),
+        ("covariance_tolerance", covariance_threshold),
+        ("representation_tolerance", representation_threshold),
+    )
+        isfinite(value) && value > 0.0 ||
+            throw(ArgumentError("$(name) must be positive and finite"))
     end
-    return output
+    policy = resolve_cartesian_rotation_policy(cartesian_rotation_policy, nothing)
+
+    external_covariance_status = uppercase(strip(String(integrand_covariance_status)))
+    external_covariance_status in ("PASS", "FAIL", "NOT_RUN") ||
+        throw(ArgumentError("integrand_covariance_status must be PASS, FAIL, or NOT_RUN"))
+    external_covariance_residual =
+        covariance_max_relative_residual === nothing ? nothing :
+        Float64(covariance_max_relative_residual)
+    external_covariance_residual === nothing ||
+        (isfinite(external_covariance_residual) && external_covariance_residual >= 0.0) ||
+        throw(ArgumentError("covariance_max_relative_residual must be finite and non-negative"))
+    external_covariance_status == "PASS" &&
+        external_covariance_residual === nothing &&
+        throw(ArgumentError("external integrand covariance PASS requires a residual"))
+
+    structure, resolved_format, atomic_type_labels, vasp_state, parsed_win =
+        _response_artifact_structure(
+            structure_file,
+            structure_format,
+            magnetic_moments_cartesian,
+            qe_magnetic_input_file,
+            vasp_magnetic_input_file,
+            collinear_axis_cartesian,
+        )
+    structure_source = abspath(structure_file)
+    structure_provenance = Dict{String, Any}(
+        "path" => basename(structure_source),
+        "format" => string(resolved_format),
+        "sha256" => _response_artifact_sha256(structure_source),
+    )
+    selected_operations =
+        if wannier_symmetry_plan !== nothing &&
+           length(wannier_symmetry_plan.operation_indices) <
+           length(wannier_symmetry_plan.operations)
+            [
+                wannier_symmetry_plan.operations[idx] for
+                idx in wannier_symmetry_plan.operation_indices
+            ]
+        else
+            nothing
+        end
+    written = _write_response_symmetry_artifact_core(
+        output,
+        model,
+        structure,
+        structure_provenance,
+        resolved_format,
+        atomic_type_labels,
+        vasp_state,
+        parsed_win;
+        magnetic_moments_cartesian,
+        qe_magnetic_input_file,
+        vasp_magnetic_input_file,
+        include_time_reversal,
+        tolerance,
+        spglib_stability_scan_angstrom,
+        fractional_threshold,
+        seitz_threshold,
+        moment_absolute_threshold,
+        moment_relative_threshold,
+        policy,
+        correction_limit,
+        external_covariance_status,
+        external_covariance_residual,
+        covariance_threshold,
+        wannier_symmetry_plan,
+        projection_basis,
+        wannier_representation_win_file,
+        include_wannier_representation,
+        wannier_representation_storage,
+        wannier_representation_file,
+        wannier_representation_format,
+        representation_threshold,
+        selected_operations,
+        protected_input_paths = protected_inputs,
+        overwrite,
+    )
+    return written.artifact_path
+end
+
+# Write one response-symmetry artifact directly from an owned CrystalStructure and WannierSymmetryPlan.
+function _write_response_symmetry_artifact_from_symmetrization(
+    output_file::AbstractString,
+    model_file::AbstractString,
+    structure::CrystalStructure,
+    plan::WannierSymmetryPlan,
+    win_file::Union{Nothing, AbstractString};
+    include_time_reversal::Bool,
+    symmetry_tolerance::Float64,
+    representation_tolerance::Float64,
+    storage::Symbol,
+    overwrite::Bool,
+)
+    output = abspath(output_file)
+    model = abspath(model_file)
+    structure_provenance, resolved_format, parsed_win = if win_file !== nothing
+        win_source = abspath(win_file)
+        (
+            Dict{String, Any}(
+                "path" => basename(win_source),
+                "format" => "win",
+                "sha256" => _response_artifact_sha256(win_source),
+            ),
+            :win,
+            nothing,
+        )
+    else
+        canonical_structure_bytes = Vector{UInt8}(
+            JSON3.write(
+                Dict(
+                    "lattice_rows_angstrom" =>
+                        _response_artifact_matrix_rows(structure.lattice),
+                    "elements" => structure.species,
+                    "positions_fractional_columns" => _response_artifact_matrix_rows(
+                        transpose(structure.positions_fractional),
+                    ),
+                    "magnetic_moments_cartesian_columns" =>
+                        structure.magnetic_moments_cartesian === nothing ? nothing :
+                        _response_artifact_matrix_rows(
+                            transpose(structure.magnetic_moments_cartesian),
+                        ),
+                ),
+            ),
+        )
+        (
+            Dict{String, Any}(
+                "path" => basename(model),
+                "format" => "owned_crystal_structure",
+                "sha256" => bytes2hex(SHA.sha256(canonical_structure_bytes)),
+            ),
+            :owned,
+            nothing,
+        )
+    end
+    selected_operations = if length(plan.operation_indices) < length(plan.operations)
+        [plan.operations[idx] for idx in plan.operation_indices]
+    else
+        nothing
+    end
+    return _write_response_symmetry_artifact_core(
+        output,
+        model,
+        structure,
+        structure_provenance,
+        resolved_format,
+        nothing,
+        nothing,
+        parsed_win;
+        magnetic_moments_cartesian = structure.magnetic_moments_cartesian,
+        qe_magnetic_input_file = nothing,
+        vasp_magnetic_input_file = nothing,
+        include_time_reversal,
+        tolerance = symmetry_tolerance,
+        spglib_stability_scan_angstrom = nothing,
+        fractional_threshold = RESPONSE_ATOM_FRACTIONAL_TOLERANCE,
+        seitz_threshold = RESPONSE_SEITZ_TRANSLATION_TOLERANCE,
+        moment_absolute_threshold = RESPONSE_MAGNETIC_MOMENT_ABSOLUTE_TOLERANCE,
+        moment_relative_threshold = RESPONSE_MAGNETIC_MOMENT_RELATIVE_TOLERANCE,
+        policy = :group_invariant_metric,
+        correction_limit = DEFAULT_MAXIMUM_CARTESIAN_ROTATION_CORRECTION,
+        external_covariance_status = "NOT_RUN",
+        external_covariance_residual = nothing,
+        covariance_threshold = 1.0e-10,
+        wannier_symmetry_plan = plan,
+        projection_basis = nothing,
+        wannier_representation_win_file = nothing,
+        include_wannier_representation = true,
+        wannier_representation_storage = storage,
+        wannier_representation_file = nothing,
+        wannier_representation_format = :sparse_triplets_v1,
+        representation_threshold = representation_tolerance,
+        selected_operations,
+        protected_input_paths = win_file === nothing ? String[model] :
+                                String[model, abspath(win_file)],
+        overwrite,
+    )
 end

@@ -1,8 +1,8 @@
 module CITestPlan
 
-using SHA
-
 export FAST_TEST_FILES,
+    FAST_READINESS_SHARD,
+    FAST_SHARD_COUPLED_GROUPS,
     CI_CONTRACT_TEST_FILES,
     CI_REQUIRED_JOB_NAMES,
     FULL_ONLY_TEST_FILES,
@@ -13,6 +13,8 @@ export FAST_TEST_FILES,
     MPI_TEST_FILES,
     TEST_MODES,
     TestSelection,
+    fast_shard_files,
+    fast_shard_names,
     full_shard_files,
     full_shard_auxiliary_files,
     full_shard_names,
@@ -20,6 +22,8 @@ export FAST_TEST_FILES,
     validate_ci_test_plan
 
 const TEST_MODES = ("fast", "full-shard", "mpi-only")
+
+const FAST_READINESS_SHARD = "readiness"
 
 const CI_CONTRACT_TEST_FILES =
     ("ci_execution_contract_unit.jl", "scientific_repair_ci_contract_unit.jl")
@@ -33,12 +37,11 @@ const CI_REQUIRED_JOB_NAMES = (
     "full-shard (wannier-core)",
     "full-shard (scientific-contracts)",
     "full-shard (thread-determinism)",
-    "full-shard (star-gauge-thread)",
     "mpi-only",
     "ci-required",
 )
 
-# Additional focused regression files; the original inventories below remain fixed.
+# Focused regression files retained in ordinary Fast.
 const SCIENTIFIC_REPAIR_FAST_TEST_FILES = (
     "intrinsic_hall_real_occupation_unit.jl",
     "response_consumers_unit.jl",
@@ -61,16 +64,19 @@ const SCIENTIFIC_REPAIR_FAST_TEST_FILES = (
     "cell_image_causal_shg_unit.jl",
 )
 
+# Core unit test inventory for Fast mode; heavy EPC and multi-subprocess PAW/Wannier
+# operator-generation suites live in balanced Full shards below without losing assertions.
 const FAST_TEST_FILES = (
     "eskernel_unit.jl",
     "hdf5_attribute_backend_unit.jl",
     "response_integration_unit.jl",
     "ordinary_calculation_policy_unit.jl",
-    "ordinary_io_call_boundary_unit.jl",
     "nonorthogonal_localized_unit.jl",
     "nonorthogonal_io_runtime_unit.jl",
     "nonorthogonal_spin_convention_unit.jl",
     "nonorthogonal_spin_charge_unit.jl",
+    "abacus_nao_localized_unit.jl",
+    "pdwf_disentanglement_unit.jl",
     "native_model_inputs_unit.jl",
     "preparation_storage_unit.jl",
     "second_harmonic_unit.jl",
@@ -89,7 +95,6 @@ const FAST_TEST_FILES = (
     "task_input_unit.jl",
     "task_input_energy_axes_unit.jl",
     "task_input_overrides_unit.jl",
-    "workflow_task_input_unit.jl",
     "scientific_publication_unit.jl",
     "automatic_band_path_unit.jl",
     "jc_zero_energy_unit.jl",
@@ -100,19 +105,15 @@ const FAST_TEST_FILES = (
     "mpi_runtime_environment_unit.jl",
     "synthetic_runtime_fixture_unit.jl",
     "shared_interpolation_unit.jl",
-    "per_task_execution_unit.jl",
-    "paired_photon_momentum_unit.jl",
     "shared_input_contract_unit.jl",
     "prepared_cleanup_unit.jl",
     "documented_examples_unit.jl",
     "architecture_unit.jl",
     "architecture_contracts_unit.jl",
     "api_snapshot_unit.jl",
-    "operator_bundle_runtime_unit.jl",
     "packed_construction_evidence_unit.jl",
     "target_subspace_persistence_unit.jl",
     "band_public_schema_unit.jl",
-    "band_public_downstream_unit.jl",
     "storage_schema_compatibility_unit.jl",
     "band_structure_unit.jl",
     "tb_detection_compatibility_boundary_unit.jl",
@@ -126,26 +127,20 @@ const FAST_TEST_FILES = (
     "projection_character_reduction_unit.jl",
     "projection_representation_search_unit.jl",
     "projection_representation_materialization_unit.jl",
-    "vasp_paw_matrix_elements_unit.jl",
-    "qe_paw_matrix_elements_unit.jl",
     "wannier_operator_file_protocol_unit.jl",
     "independent_schema_versions_unit.jl",
-    "wannier_uiu_generation_unit.jl",
-    "wannier_hamiltonian_operator_generation_unit.jl",
-    "target_scope_authority_unit.jl",
     "magnetic_wannierization_unit.jl",
     "gauge_aware_symmetrization_unit.jl",
     "wannier_center_replica_policy_unit.jl",
-    "mdrs_runtime_unit.jl",
     "packed_spin_fourier_unit.jl",
     "task_registry_unit.jl",
     "berry_external_hct_unit.jl",
     "injection_spin_current_unit.jl",
     "shift_spin_current_unit.jl",
+    "spin_hall_conductivity_unit.jl",
     "zeeman_interband_unit.jl",
     "mixed_fourier_unit.jl",
     "mixed_position_component_pack_unit.jl",
-    "spectral_block_route_unit.jl",
     "wannier_center_convention_unit.jl",
     "projector_covariant_full_unit.jl",
     "projector_registered_paths_unit.jl",
@@ -159,15 +154,99 @@ const FAST_TEST_FILES = (
     "response_symmetry_catalog_unit.jl",
     "source_documentation_audit_unit.jl",
     "optical_momentum_overlap_unit.jl",
+    "precompile_contract_guards_unit.jl",
     SCIENTIFIC_REPAIR_FAST_TEST_FILES...,
 )
 
-# Retains the pre-sharding scientific inventory and explicitly adds third-order tests. This is the authoritative Full-only
-# inventory; shards below may redistribute these entries but may not add, omit,
-# or duplicate one.
+# Ordered groups in FAST_TEST_FILES that share module/fixture definitions across files
+# and must stay co-located in order when sharding Fast concurrently.
+const FAST_SHARD_COUPLED_GROUPS = (
+    (
+        "orthogonal_geometry_analytic_unit.jl",
+        "berry_geometry_backend_runtime_unit.jl",
+        "berry_multipole_dc_unit.jl",
+        "berry_multipole_runtime_unit.jl",
+        "berry_geometry_fourier_unit.jl",
+        "berry_multipole_periodic_unit.jl",
+        "berry_multipole_dirac_unit.jl",
+        "berry_geometry_multiband_unit.jl",
+    ),
+    (
+        "nonorthogonal_localized_unit.jl",
+        "nonorthogonal_io_runtime_unit.jl",
+        "nonorthogonal_spin_convention_unit.jl",
+        "nonorthogonal_spin_charge_unit.jl",
+    ),
+    ("wannier_center_convention_unit.jl", "projector_covariant_full_unit.jl"),
+)
+
+# Relative scheduling weights (seconds on baseline M-series profile) used only for
+# deterministic LPT bin-packing of concurrent Fast shards; default weight is 1.0.
+const FAST_SHARD_WEIGHTS = Dict{String, Float64}(
+    "response_band_selection_unit.jl" => 58.0,
+    "symmetrization_unit.jl" => 51.0,
+    "geometry_options_unit.jl" => 46.0,
+    "task_input_unit.jl" => 43.1,
+    "native_low_dimensional_capabilities_unit.jl" => 38.2,
+    "nonorthogonal_localized_unit.jl" => 33.4,
+    "nonorthogonal_io_runtime_unit.jl" => 26.8,
+    "response_adaptive_consumers_unit.jl" => 22.0,
+    "native_low_dimensional_unit.jl" => 20.4,
+    "berry_multipole_runtime_unit.jl" => 19.4,
+    "berry_geometry_backend_runtime_unit.jl" => 17.4,
+    "native_low_dimensional_third_order_unit.jl" => 15.8,
+    "response_consumers_unit.jl" => 15.5,
+    "projector_registered_paths_unit.jl" => 15.5,
+    "state_group_response_unit.jl" => 15.4,
+    "shared_input_contract_unit.jl" => 14.9,
+    "prepared_cleanup_unit.jl" => 14.1,
+    "shared_interpolation_unit.jl" => 13.8,
+    "native_model_inputs_unit.jl" => 13.2,
+    "jerk_band_selection_unit.jl" => 13.0,
+    "response_integration_unit.jl" => 13.0,
+    "wannier_center_convention_unit.jl" => 12.4,
+    "orthogonal_geometry_analytic_unit.jl" => 12.0,
+    "third_order_unit.jl" => 12.0,
+    "band_public_schema_unit.jl" => 11.1,
+    "representation_compatibility_unit.jl" => 11.0,
+    "band_structure_unit.jl" => 10.4,
+    "berry_geometry_fourier_unit.jl" => 9.0,
+    "berry_multipole_dc_unit.jl" => 8.0,
+    "berry_multipole_periodic_unit.jl" => 8.0,
+    "berry_multipole_dirac_unit.jl" => 7.5,
+    "nonorthogonal_spin_charge_unit.jl" => 8.0,
+    "nonorthogonal_spin_convention_unit.jl" => 7.5,
+    "projector_covariant_full_unit.jl" => 8.0,
+    "parameter_contract_adjustments_unit.jl" => 8.5,
+    "parameter_compatibility_closure_unit.jl" => 8.0,
+    "linear_orbital_runtime_unit.jl" => 7.5,
+    "third_order_runtime_unit.jl" => 7.5,
+    "second_harmonic_unit.jl" => 7.0,
+    "cell_image_causal_shg_unit.jl" => 7.0,
+    "intrinsic_hall_real_occupation_unit.jl" => 6.5,
+    "response_local_density_unit.jl" => 6.5,
+)
+
+# Authoritative Full-only inventory partitioned cleanly across FULL_TEST_SHARDS below.
 const FULL_ONLY_TEST_FILES = (
+    "ordinary_io_call_boundary_unit.jl",
+    "operator_bundle_runtime_unit.jl",
+    "band_public_downstream_unit.jl",
+    "vasp_paw_matrix_elements_unit.jl",
+    "qe_paw_matrix_elements_unit.jl",
+    "wannier_uiu_generation_unit.jl",
+    "wannier_hamiltonian_operator_generation_unit.jl",
+    "spectral_block_route_unit.jl",
+    "workflow_task_input_unit.jl",
+    "per_task_execution_unit.jl",
+    "paired_photon_momentum_unit.jl",
+    "mdrs_runtime_unit.jl",
     "finite_domain_runtime_unit.jl",
     "native_model_symmetry_unit.jl",
+    "native_model_symmetry_admission_unit.jl",
+    "native_model_symmetry_format1_unit.jl",
+    "native_model_symmetry_hotpath_unit.jl",
+    "native_model_symmetry_regressions_unit.jl",
     "native_model_responses_unit.jl",
     "native_model_region_unit.jl",
     "parallelogram_region_unit.jl",
@@ -181,10 +260,10 @@ const FULL_ONLY_TEST_FILES = (
     "symmetrization_extension_lifecycle_unit.jl",
     "response_symmetry_group_reporting_unit.jl",
     "response_symmetry_unit.jl",
+    "test_diamond_decoupling.jl",
+    "test_fast_wannier_engine.jl",
     "wannierization_unit.jl",
     "wannierization_construction_solver_unit.jl",
-    "periodic_checkpoint_metadata_unit.jl",
-    "solver_stage_lifecycle_unit.jl",
     "storage_schema_fresh_process_unit.jl",
     "paw_scdm_initialization_unit.jl",
     "wannier_gauge_chain_unit.jl",
@@ -192,16 +271,9 @@ const FULL_ONLY_TEST_FILES = (
     "qe_paw_coefficient_sewing_unit.jl",
     "augmentation_aware_sewing_unit.jl",
     "diagnostic_augmentation_sewing_unit.jl",
-    "star_covariant_paw_gauge_unit.jl",
     "diagnostic_symmetry_construction_unit.jl",
-    "star_fixed_schema_unification_unit.jl",
-    "disk_bounded_gauge_unit.jl",
-    "generator_schema_migration_unit.jl",
     "vasp_paw_spn_unit.jl",
-    "wannierization_frozen_initializer_unit.jl",
     "wannierization_standard_export_unit.jl",
-    "checkpoint_definition_unit.jl",
-    "wannierization_restart_input_definition_unit.jl",
     "wannier_operator_profiles_unit.jl",
     "operator_task_selection_unit.jl",
     "tb_symmetry_qualification_unit.jl",
@@ -211,14 +283,12 @@ const FULL_ONLY_TEST_FILES = (
     "frequency_contraction_prototype_unit.jl",
     "response_exact_optimization_unit.jl",
     "generalized_derivative_gemm_unit.jl",
-    "wannierization_thread_determinism_unit.jl",
     "wannierization_fresh_process_unit.jl",
     "vasp_paw_thread_determinism_unit.jl",
     "qe_paw_coefficient_sewing_thread_determinism_unit.jl",
     "qe_paw_matrix_elements_thread_determinism_unit.jl",
     "wannier_hamiltonian_operator_thread_determinism_unit.jl",
     "augmentation_aware_sewing_thread_determinism_unit.jl",
-    "star_covariant_paw_gauge_thread_determinism_unit.jl",
 )
 
 const FULL_TEST_SHARDS = (
@@ -227,6 +297,7 @@ const FULL_TEST_SHARDS = (
         (
             # Each lifecycle case already owns a fresh isolated Julia process.
             # Run these before the parent retains compiled public-example state.
+            "test_diamond_decoupling.jl",
             "symmetrization_extension_lifecycle_unit.jl",
             "linear_orbital_parallel_unit.jl",
             "third_order_parallel_unit.jl",
@@ -235,14 +306,27 @@ const FULL_TEST_SHARDS = (
             "documented_examples_full_unit.jl",
             "response_symmetry_group_reporting_unit.jl",
             "response_symmetry_unit.jl",
+            "workflow_task_input_unit.jl",
+            "per_task_execution_unit.jl",
+            "paired_photon_momentum_unit.jl",
+            "mdrs_runtime_unit.jl",
         ),
     ),
     (
         "wannier-core",
         (
+            "test_fast_wannier_engine.jl",
             "wannierization_unit.jl",
             "wannierization_construction_solver_unit.jl",
-            "periodic_checkpoint_metadata_unit.jl",
+            "ordinary_io_call_boundary_unit.jl",
+            "band_public_downstream_unit.jl",
+            "vasp_paw_matrix_elements_unit.jl",
+            "qe_paw_matrix_elements_unit.jl",
+            "wannier_uiu_generation_unit.jl",
+            "wannier_hamiltonian_operator_generation_unit.jl",
+            "spectral_block_route_unit.jl",
+            "native_model_symmetry_format1_unit.jl",
+            "native_model_symmetry_hotpath_unit.jl",
         ),
     ),
     (
@@ -250,12 +334,12 @@ const FULL_TEST_SHARDS = (
         (
             "finite_domain_runtime_unit.jl",
             "native_model_symmetry_unit.jl",
+            "native_model_symmetry_admission_unit.jl",
             "native_model_responses_unit.jl",
             "native_model_region_unit.jl",
             "parallelogram_region_unit.jl",
             "parallelepiped_region_unit.jl",
             "fermi_vector_contract_unit.jl",
-            "solver_stage_lifecycle_unit.jl",
             "storage_schema_fresh_process_unit.jl",
             "paw_scdm_initialization_unit.jl",
             "wannier_gauge_chain_unit.jl",
@@ -263,16 +347,9 @@ const FULL_TEST_SHARDS = (
             "qe_paw_coefficient_sewing_unit.jl",
             "augmentation_aware_sewing_unit.jl",
             "diagnostic_augmentation_sewing_unit.jl",
-            "star_covariant_paw_gauge_unit.jl",
             "diagnostic_symmetry_construction_unit.jl",
-            "star_fixed_schema_unification_unit.jl",
-            "disk_bounded_gauge_unit.jl",
-            "generator_schema_migration_unit.jl",
             "vasp_paw_spn_unit.jl",
-            "wannierization_frozen_initializer_unit.jl",
             "wannierization_standard_export_unit.jl",
-            "checkpoint_definition_unit.jl",
-            "wannierization_restart_input_definition_unit.jl",
             "wannier_operator_profiles_unit.jl",
             "operator_task_selection_unit.jl",
             "tb_symmetry_qualification_unit.jl",
@@ -287,7 +364,8 @@ const FULL_TEST_SHARDS = (
     (
         "thread-determinism",
         (
-            "wannierization_thread_determinism_unit.jl",
+            "native_model_symmetry_regressions_unit.jl",
+            "operator_bundle_runtime_unit.jl",
             "wannierization_fresh_process_unit.jl",
             "vasp_paw_thread_determinism_unit.jl",
             "qe_paw_coefficient_sewing_thread_determinism_unit.jl",
@@ -296,23 +374,17 @@ const FULL_TEST_SHARDS = (
             "augmentation_aware_sewing_thread_determinism_unit.jl",
         ),
     ),
-    ("star-gauge-thread", ("star_covariant_paw_gauge_thread_determinism_unit.jl",)),
 )
 
 const FULL_VISUALIZATION_SHARD = "scientific-contracts"
 const FULL_NUMERICAL_SCRIPTS_SHARD = "scientific-contracts"
 
-# These two drivers preserve Full-only test sections that were formerly hidden
-# inside Fast files behind RUN_FULL_TESTS. Their mode branches do not execute the
-# ordinary Fast sections.
+# These two drivers preserve Full-only test sections that are mode-scoped inside
+# Fast files. Their mode branches do not execute the ordinary Fast sections.
 const FULL_AUXILIARY_TESTS = ((
     "scientific-contracts",
     ("band_structure_unit.jl", "mpi_runtime_compiled_modules_full_unit.jl"),
 ),)
-const FULL_MODE_SCOPED_BASELINE = (
-    "band_structure_unit.jl#full-shard",
-    "mpi_runtime_environment_unit.jl#compiled-modules-disabled",
-)
 
 const MPI_GATE_NAMES =
     ("two-rank MPI smoke", "response symmetry MPI size 1", "response symmetry MPI size 2")
@@ -321,9 +393,6 @@ const MPI_TEST_FILES = (
     "linear_orbital_parallel_unit.jl",
     "third_order_parallel_unit.jl",
     "mdrs_runtime_mpi_unit.jl",
-    "wannierization_raw_z_mpi_unit.jl",
-    "wannierization_u_localization_mpi_unit.jl",
-    "wannierization_workflow_mpi_unit.jl",
     "per_task_parallel_unit.jl",
     "band_structure_unit.jl",
     "nonorthogonal_adaptive_mpi_unit.jl",
@@ -331,39 +400,31 @@ const MPI_TEST_FILES = (
     "parallelepiped_region_mpi_unit.jl",
 )
 
-const MPI_BASELINE_ENTRIES = (
-    MPI_GATE_NAMES...,
-    "linear_orbital_parallel_unit.jl",
-    "third_order_parallel_unit.jl",
-    "mdrs_runtime_mpi_unit.jl",
-    "wannierization_raw_z_mpi_unit.jl",
-    "wannierization_u_localization_mpi_unit.jl",
-    "wannierization_workflow_mpi_unit.jl",
-    "per_task_parallel_unit.jl#mpi-only",
-    "band_structure_unit.jl#mpi-only",
-    "nonorthogonal_adaptive_mpi_unit.jl",
-    "parallelogram_region_mpi_unit.jl",
-    "parallelepiped_region_mpi_unit.jl",
+# Unit files that are executed exclusively via `include(...)` from declared parent test drivers.
+const INCLUDED_SUB_UNIT_TEST_FILES = (
+    "active_photon_drag_insertions_unit.jl",
+    "active_velocity_zero_scan_unit.jl",
+    "frozen_gram_neighbor_order_unit.jl",
+    "native_model_definition_unit.jl",
+    "nonorthogonal_optical_cutoff_unit.jl",
+    "panel_gemm_comparison_unit.jl",
+    "phased_photon_overlaps_unit.jl",
+    "shifted_link_columns_unit.jl",
+    "source_gradient_zero_scan_unit.jl",
+    "vertex_column_panels_unit.jl",
+    "visualization_metadata_unit.jl",
+    "working_zero_rotation_unit.jl",
 )
 
-# Candidate adds bounded preparation and ordinary post-hoc regression coverage.
-# Additional integrated numerical helper coverage; both historical lists remain protected.
-const INFRASTRUCTURE_FAST_TEST_FILES = ("eskernel_unit.jl", "hdf5_attribute_backend_unit.jl")
-const FAST_BASELINE_SHA256 = "722528744692b54cac154387eae94e824c1320699f78b72a88718d6971ffe73a"
-const BERRY_GEOMETRY_FAST_TEST_FILES = (
-    "orthogonal_geometry_analytic_unit.jl",
-    "berry_geometry_backend_runtime_unit.jl",
-    "berry_multipole_dc_unit.jl",
-    "berry_multipole_runtime_unit.jl",
-    "berry_geometry_fourier_unit.jl",
-    "berry_multipole_periodic_unit.jl",
-    "berry_multipole_dirac_unit.jl",
-    "berry_geometry_multiband_unit.jl",
+# Explicit minimal allowlist of standalone fixture/probe/performance *_unit.jl files
+# invoked on-demand rather than by the default Fast/Full/MPI CI suites.
+const STANDALONE_PROBE_UNIT_TEST_FILES = (
+    "current_fixture_contract_unit.jl",
+    "example_fixture_admission_unit.jl",
+    "packed_publication_unit.jl",
+    "progress_output_fixture_admission_unit.jl",
+    "runtime_input_source_unit.jl",
 )
-const FAST_LIST_SHA256 = "1f1694029547f9c0517a64dccb34dbf687853682afb7edfbb0846f91865ce098"
-const FULL_LIST_SHA256 = "7685ec2ff20431578889c113c5d253844c52c57bc8fc853adde7c3a00ea9372c"
-const MPI_LIST_SHA256 = "653bfdbbd107f4db911aa8ccb4484ef9838799a9385912ba12d99b93ad26e005"
-const FULL_MODE_SCOPED_SHA256 = "233ed635f1334414a9c39ce6f8c45379550f3ca81037ea5cd7ed48eb4e2ee62c"
 
 struct TestSelection
     mode::String
@@ -377,6 +438,59 @@ function _choice(env, name::AbstractString, default::AbstractString, allowed)
     return value
 end
 
+function _parse_fast_shard_spec(spec::AbstractString)
+    stripped = strip(spec)
+    stripped == FAST_READINESS_SHARD && return (:readiness, 0, 0)
+    matched = match(r"^([1-9][0-9]*)/([1-9][0-9]*)$", stripped)
+    matched === nothing && error(
+        "Invalid WANNIERNLQG_FAST_SHARD=$(repr(spec)); expected $(repr(FAST_READINESS_SHARD)) or \"<index>/<count>\".",
+    )
+    index = parse(Int, matched.captures[1])
+    count = parse(Int, matched.captures[2])
+    1 <= index <= count || error(
+        "Invalid WANNIERNLQG_FAST_SHARD=$(repr(spec)); shard index must satisfy 1 <= index <= count.",
+    )
+    return (:scientific, index, count)
+end
+
+function fast_shard_names(worker_count::Int)
+    worker_count >= 2 ||
+        error("fast_shard_names requires at least 2 workers (readiness + scientific).")
+    scientific_count = worker_count - 1
+    return (
+        FAST_READINESS_SHARD,
+        ntuple(index -> "$(index)/$(scientific_count)", scientific_count)...,
+    )
+end
+
+function fast_shard_files(spec::AbstractString)
+    kind, index, count = _parse_fast_shard_spec(spec)
+    kind == :readiness && return ()
+    count == 1 && return FAST_TEST_FILES
+    grouped = Set{String}()
+    units = Tuple{String, Vector{String}, Float64}[]
+    for group in FAST_SHARD_COUPLED_GROUPS
+        for file in group
+            push!(grouped, file)
+        end
+        weight = sum(get(FAST_SHARD_WEIGHTS, file, 1.0) for file in group)
+        push!(units, (first(group), collect(group), weight))
+    end
+    for file in FAST_TEST_FILES
+        file in grouped && continue
+        push!(units, (file, [file], get(FAST_SHARD_WEIGHTS, file, 1.0)))
+    end
+    sort!(units; by = item -> (-item[3], item[1]))
+    bins = [String[] for _ in 1:count]
+    loads = zeros(Float64, count)
+    for (_, files, weight) in units
+        target = argmin(loads)
+        append!(bins[target], files)
+        loads[target] += weight
+    end
+    return Tuple(bins[index])
+end
+
 function resolve_test_selection(env = ENV)
     for retired in ("WANNIERNLQG_TEST_LEVEL", "WANNIERNLQG_TEST_MPI")
         haskey(env, retired) &&
@@ -385,12 +499,20 @@ function resolve_test_selection(env = ENV)
 
     mode = _choice(env, "WANNIERNLQG_TEST_MODE", "fast", TEST_MODES)
     has_shard = haskey(env, "WANNIERNLQG_TEST_SHARD")
+    has_fast_shard = haskey(env, "WANNIERNLQG_FAST_SHARD")
     if mode == "full-shard"
+        has_fast_shard && error("WANNIERNLQG_FAST_SHARD is valid only in fast mode.")
         has_shard || error("WANNIERNLQG_TEST_MODE=full-shard requires WANNIERNLQG_TEST_SHARD.")
         shard = _choice(env, "WANNIERNLQG_TEST_SHARD", "", full_shard_names())
         return TestSelection(mode, shard)
     end
     has_shard && error("WANNIERNLQG_TEST_SHARD is valid only in full-shard mode.")
+    if mode == "fast" && has_fast_shard
+        fast_shard = strip(env["WANNIERNLQG_FAST_SHARD"])
+        _parse_fast_shard_spec(fast_shard)
+        return TestSelection(mode, String(fast_shard))
+    end
+    has_fast_shard && error("WANNIERNLQG_FAST_SHARD is valid only in fast mode.")
     return TestSelection(mode, nothing)
 end
 
@@ -413,16 +535,11 @@ function full_shard_auxiliary_files(name::AbstractString)
     return ()
 end
 
-_list_digest(entries) = bytes2hex(sha256(join(entries, '\n') * "\n"))
-
 function validate_ci_test_plan()
-    Tuple(filter(name -> name in INFRASTRUCTURE_FAST_TEST_FILES, FAST_TEST_FILES)) ==
-    INFRASTRUCTURE_FAST_TEST_FILES ||
-        error("Integrated numerical infrastructure tests missing or reordered.")
     length(unique(FAST_TEST_FILES)) == length(FAST_TEST_FILES) ||
         error("Fast test inventory contains duplicates.")
-    isempty(intersect(Set(FAST_TEST_FILES), Set(CI_CONTRACT_TEST_FILES))) ||
-        error("CI contract tests overlap the frozen scientific Fast inventory.")
+    length(unique(CI_CONTRACT_TEST_FILES)) == length(CI_CONTRACT_TEST_FILES) ||
+        error("CI contract test inventory contains duplicates.")
     length(unique(FULL_ONLY_TEST_FILES)) == length(FULL_ONLY_TEST_FILES) ||
         error("Full-only test inventory contains duplicates.")
     length(unique(MPI_TEST_FILES)) == length(MPI_TEST_FILES) ||
@@ -430,39 +547,54 @@ function validate_ci_test_plan()
     length(unique(full_shard_names())) == length(FULL_TEST_SHARDS) ||
         error("Full shard names are not unique.")
 
+    fast_set = Set(FAST_TEST_FILES)
+    ci_set = Set(CI_CONTRACT_TEST_FILES)
+    full_set = Set(FULL_ONLY_TEST_FILES)
+    isempty(intersect(fast_set, ci_set)) ||
+        error("CI contract tests overlap the Fast scientific inventory.")
+    isempty(intersect(fast_set, full_set)) ||
+        error("Fast and Full-only test inventories must be disjoint.")
+    isempty(intersect(full_set, ci_set)) ||
+        error("CI contract tests overlap the Full-only inventory.")
+
     flattened = reduce(vcat, [collect(files) for (_, files) in FULL_TEST_SHARDS])
     length(flattened) == length(unique(flattened)) || error("Full shard intersection is not empty.")
-    Set(flattened) == Set(FULL_ONLY_TEST_FILES) ||
-        error("Full shard union differs from the frozen Full-only inventory.")
+    Set(flattened) == full_set ||
+        error("Full shard union differs from the declared Full-only inventory.")
 
-    _list_digest(
-        filter(
-            name -> !(
-                name in BERRY_GEOMETRY_FAST_TEST_FILES ||
-                name in SCIENTIFIC_REPAIR_FAST_TEST_FILES ||
-                name in INFRASTRUCTURE_FAST_TEST_FILES
-            ),
-            FAST_TEST_FILES,
-        ),
-    ) == FAST_BASELINE_SHA256 ||
-        error("Existing Fast baseline coverage/order changed during BCD/BCQ extension.")
-    _list_digest(
-        filter(
-            name -> !(
-                name in SCIENTIFIC_REPAIR_FAST_TEST_FILES || name in INFRASTRUCTURE_FAST_TEST_FILES
-            ),
-            FAST_TEST_FILES,
-        ),
-    ) == FAST_LIST_SHA256 ||
-        error("Fast test inventory differs from the declared frozen regression inventory.")
-    _list_digest(FULL_ONLY_TEST_FILES) == FULL_LIST_SHA256 || error(
-        "Full-only inventory differs from the ordinary-diagnostic and disk-bounded candidate baseline.",
+    coupled_seen = Set{String}()
+    for group in FAST_SHARD_COUPLED_GROUPS
+        isempty(group) && error("Empty coupled Fast shard group is not allowed.")
+        for file in group
+            file in fast_set || error("Coupled Fast shard group references non-Fast file: $(file)")
+            file in coupled_seen && error("Coupled Fast shard groups overlap on file: $(file)")
+            push!(coupled_seen, file)
+        end
+    end
+    for shard_count in (2, 3, 4, 5, 6)
+        packed = reduce(
+            vcat,
+            [collect(fast_shard_files("$(idx)/$(shard_count)")) for idx in 1:shard_count],
+        )
+        length(packed) == length(unique(packed)) ||
+            error("Fast shard partition $(shard_count) contains duplicates.")
+        Set(packed) == fast_set ||
+            error("Fast shard partition $(shard_count) does not match FAST_TEST_FILES.")
+    end
+
+    all_declared = union(
+        fast_set,
+        ci_set,
+        full_set,
+        Set(MPI_TEST_FILES),
+        reduce(union, (Set(files) for (_, files) in FULL_AUXILIARY_TESTS); init = Set{String}()),
     )
-    _list_digest(MPI_BASELINE_ENTRIES) == MPI_LIST_SHA256 || error(
-        "MPI-only inventory differs from the frozen adaptive nonorthogonal candidate baseline.",
-    )
-    _list_digest(FULL_MODE_SCOPED_BASELINE) == FULL_MODE_SCOPED_SHA256 ||
-        error("Mode-scoped Full inventory differs from the pre-sharding baseline.")
+    for file in all_declared
+        isfile(joinpath(@__DIR__, file)) ||
+            error("Declared test file is missing from test/: $(file)")
+    end
+    disk_unit_files = filter(name -> endswith(name, "_unit.jl"), readdir(@__DIR__))
+    _validate_disk_unit_test_inventory(disk_unit_files, all_declared)
 
     FULL_VISUALIZATION_SHARD in full_shard_names() ||
         error("Visualization suite is not assigned to a Full shard.")
@@ -475,7 +607,37 @@ function validate_ci_test_plan()
     return true
 end
 
-"""Require each newly declared regression to be in the ordinary Fast inventory once."""
+"""Reject unregistered `test/*_unit.jl` orphan files and stale or overlapping allowlist entries."""
+function _validate_disk_unit_test_inventory(
+    disk_unit_files::AbstractVector{<:AbstractString},
+    declared_top_level::AbstractSet{String},
+)
+    length(unique(INCLUDED_SUB_UNIT_TEST_FILES)) == length(INCLUDED_SUB_UNIT_TEST_FILES) ||
+        error("INCLUDED_SUB_UNIT_TEST_FILES contains duplicates.")
+    length(unique(STANDALONE_PROBE_UNIT_TEST_FILES)) == length(STANDALONE_PROBE_UNIT_TEST_FILES) ||
+        error("STANDALONE_PROBE_UNIT_TEST_FILES contains duplicates.")
+    included_set = Set(INCLUDED_SUB_UNIT_TEST_FILES)
+    probe_set = Set(STANDALONE_PROBE_UNIT_TEST_FILES)
+    isempty(intersect(included_set, probe_set)) ||
+        error("INCLUDED_SUB_UNIT_TEST_FILES and STANDALONE_PROBE_UNIT_TEST_FILES overlap.")
+    isempty(intersect(declared_top_level, included_set)) ||
+        error("Included sub-unit files overlap top-level declared CITestPlan lists.")
+    isempty(intersect(declared_top_level, probe_set)) ||
+        error("Standalone probe files overlap top-level declared CITestPlan lists.")
+    disk_set = Set(String.(disk_unit_files))
+    for file in union(included_set, probe_set)
+        file in disk_set ||
+            error("Allowlisted non-top-level unit file is missing from test/: $(file)")
+    end
+    known = union(declared_top_level, included_set, probe_set)
+    orphans = sort(collect(setdiff(disk_set, known)))
+    isempty(orphans) || error(
+        "Unregistered test/*_unit.jl file(s) not declared in CITestPlan: $(join(orphans, ", "))",
+    )
+    return true
+end
+
+"""Require each focused scientific repair regression to be in the ordinary Fast inventory once."""
 function validate_scientific_repair_fast_coverage(files = FAST_TEST_FILES)
     for name in SCIENTIFIC_REPAIR_FAST_TEST_FILES
         count(==(name), files) == 1 ||

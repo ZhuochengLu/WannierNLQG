@@ -57,7 +57,15 @@ function _workflow_external_wannier_input(
         Symbol(key)=>abspath(base_dir, _task_input_string(value, "matrices.$key")) for
         (key, value) in matrices_table if key!="provider"
     )
-    window_keys = ("outer_min_ev", "outer_max_ev", "frozen_min_ev", "frozen_max_ev")
+    window_keys = (
+        "outer_min_ev",
+        "outer_max_ev",
+        "frozen_min_ev",
+        "frozen_max_ev",
+        "dis_proj_min",
+        "dis_proj_max",
+        "dis_proj_auto",
+    )
     _task_input_keys(windows_table, window_keys, "windows")
     windows = Dict(
         Symbol(

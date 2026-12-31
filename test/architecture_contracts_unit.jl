@@ -24,9 +24,13 @@ using .ArchitectureContracts
     facade = "module Wannierization\nexport Config, Result, run, accidental\nend\n"
     @test Set(exported_symbols(facade)) != Set((:Config, :Result, :run))
 
-    documented = "src/SymmetryFoundation/SymmetryFoundation.jl\n"
-    required = ("src/SymmetryFoundation/SymmetryFoundation.jl", "src/SymmetryFoundation/Missing.jl")
-    @test missing_documented_paths(documented, required) == ["src/SymmetryFoundation/Missing.jl"]
+    documented = "lib/WannierNLQGBase/src/SymmetryFoundation/SymmetryFoundation.jl\n"
+    required = (
+        "lib/WannierNLQGBase/src/SymmetryFoundation/SymmetryFoundation.jl",
+        "lib/WannierNLQGBase/src/SymmetryFoundation/Missing.jl",
+    )
+    @test missing_documented_paths(documented, required) ==
+          ["lib/WannierNLQGBase/src/SymmetryFoundation/Missing.jl"]
 
     unallowlisted = Dict(
         "src/Wannierization/BadIntegration.jl" => "import WannierNLQG.SymmetryFoundation: undocumented_integration\n",
@@ -509,7 +513,7 @@ end
     @test !isempty(semantic_duplicate_type_violations(semantic_duplicate))
 
     private_wannierization_call = Dict(
-        "ext/WannierNLQGOperatorBundleExt/Bad.jl" => "value = Wannierization._hidden_authority_contract(x)\n",
+        "ext/WannierNLQGSymmetrizationExt/Bad.jl" => "value = Wannierization._hidden_authority_contract(x)\n",
     )
     @test !isempty(private_module_boundary_violations(private_wannierization_call))
 

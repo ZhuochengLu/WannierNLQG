@@ -1,5 +1,4 @@
-# Store initialization spectra as bounded matrices plus explicit valid lengths;
-# this keeps schema-2.2 machine-readable without variable-length string payloads.
+# Store initialization spectra as bounded matrices plus explicit valid lengths.
 function _write_initialization_report(parent, report, num_wannier::Int)
     group = HDF5.create_group(parent, "initialization")
     attributes = HDF5.attributes(group)
@@ -85,11 +84,10 @@ function _write_initialization_report(parent, report, num_wannier::Int)
     return nothing
 end
 
-# Reconstruct the typed report from schema-2.2 fixed-size diagnostic arrays.
+# Reconstruct the typed initialization report from fixed-size diagnostic arrays.
 function _read_initialization_report(parent)
     haskey(parent, "initialization") || return nothing
     group = parent["initialization"]
-    attributes = HDF5.attributes(group)
     count = Int(required_attribute(group, "kpoint_count"))
     count == 0 && return nothing
     spectrum_values = Array{Float64, 3}(read(group["singular_values"]))
@@ -139,65 +137,10 @@ function _read_initialization_report(parent)
     )
 end
 
-# Exact-Wannier identity is carried by its complete recursive M/U state.
-# Periodic checkpoint views intentionally contain only a minimal input summary,
-# so algorithm-name strings are not an authoritative discriminator here.
-function _checkpoint_exact_recursive_state_presence(optimizer)
-    present = (
-        !isempty(optimizer.recursive_localization_overlaps),
-        !isempty(optimizer.recursive_localization_unitaries),
-        isfinite(optimizer.recursive_localization_omega_i),
-    )
-    all(present) ||
-        !any(present) ||
-        throw(ArgumentError("checkpoint exact-Wannier recursive state is incomplete"))
-    return all(present)
-end
-
-# Wannier keeps `ncg=0` after the first accepted steepest-descent step and
-# increments it only after a Fletcher--Reeves update.  A nonempty exact
-# recursive state with `ncg=0` is therefore a valid persisted state; an RCG
-# state at the same counter remains invalid.
-function _checkpoint_cg_iteration_is_valid(optimizer, iteration::Int)
-    iteration > 0 && return true
-    return iteration == 0 && _checkpoint_exact_recursive_state_presence(optimizer)
-end
-
-# Validate schema-2.4 fixed-subspace arrays and synchronized trial histories.
-function _validate_checkpoint_fixed_subspace(result::WannierizationResult)
+# Validate optional fixed-subspace arrays retained for post-hoc projector drift checks.
+function _validate_terminal_fixed_subspace(result::WannierizationResult)
     result.restart_state === nothing && return nothing
     state = something(result.restart_state)
-    optimizer = state.optimizer_state
-    exact_reference = _checkpoint_exact_recursive_state_presence(optimizer)
-    cg_present = (!isempty(optimizer.previous_u_gradient), !isempty(optimizer.previous_u_direction))
-    all(cg_present) ||
-        !any(cg_present) ||
-        throw(ArgumentError("checkpoint Riemannian-CG history is incomplete"))
-    if all(cg_present)
-        size(optimizer.previous_u_gradient) == size(optimizer.previous_u_direction) ||
-            throw(DimensionMismatch("checkpoint Riemannian-CG fields disagree"))
-        size(optimizer.previous_u_gradient, 3) == size(state.frames, 3) ||
-            throw(DimensionMismatch("checkpoint Riemannian-CG mesh disagrees"))
-        all(isfinite, optimizer.previous_u_gradient) &&
-        all(isfinite, optimizer.previous_u_direction) ||
-            throw(ArgumentError("checkpoint Riemannian-CG state contains NaN or Inf"))
-        _checkpoint_cg_iteration_is_valid(optimizer, optimizer.u_cg_iteration) ||
-            throw(ArgumentError("checkpoint Riemannian-CG history has no accepted iteration"))
-    end
-    optimizer.u_phase_contract == LOCALIZATION_GRADIENT_CONTRACT ||
-        throw(ArgumentError("checkpoint U phase contract is incompatible"))
-    trial_count = length(optimizer.localization_trial_step_scales)
-    all(
-        length(values) == trial_count for values in (
-            optimizer.localization_trial_objectives,
-            optimizer.localization_trial_required_changes,
-            optimizer.localization_trial_actual_changes,
-            optimizer.localization_trial_directional_derivatives,
-            optimizer.localization_trial_iterations,
-            optimizer.localization_trial_sweeps,
-            optimizer.localization_trial_accepted,
-        )
-    ) || throw(DimensionMismatch("checkpoint localization-trial history lengths disagree"))
     present = (state.fixed_subspace_projectors !== nothing, state.fixed_subspace_frames !== nothing)
     all(present) ||
         !any(present) ||
@@ -209,84 +152,19 @@ function _validate_checkpoint_fixed_subspace(result::WannierizationResult)
             throw(DimensionMismatch("checkpoint fixed-subspace mesh dimensions disagree"))
         all(isfinite, projectors) && all(isfinite, subspaces) ||
             throw(ArgumentError("checkpoint fixed-subspace state contains NaN or Inf"))
-        boundary_residual = maximum(
-            norm(
-                @view(subspaces[:, :, kpoint]) * @view(subspaces[:, :, kpoint])' -
-                @view(projectors[:, :, kpoint]),
-            ) for kpoint in axes(subspaces, 3)
-        )
-        accepted_drift = maximum(
-            norm(
-                @view(state.frames[:, :, kpoint]) * @view(state.frames[:, :, kpoint])' -
-                @view(projectors[:, :, kpoint]),
-            ) for kpoint in axes(state.frames, 3)
-        )
-        fixed_projector_tolerance = exact_reference ? 1.0e-10 : 1.0e-12
-        max(boundary_residual, accepted_drift) <= fixed_projector_tolerance || throw(
-            ArgumentError(
-                "checkpoint fixed-subspace projector gate failed: " *
-                "boundary=$(boundary_residual), accepted=$(accepted_drift)",
-            ),
-        )
-    end
-    if state.localization_initial_frames !== nothing
-        initial = something(state.localization_initial_frames)
-        size(initial) == size(state.frames) ||
-            throw(DimensionMismatch("checkpoint localization-initial frame dimensions disagree"))
-        all(isfinite, initial) ||
-            throw(ArgumentError("checkpoint localization-initial frame contains NaN or Inf"))
-        dimension = size(initial, 2)
-        identity_matrix = Matrix{ComplexF64}(I, dimension, dimension)
-        initial_isometry = maximum(
-            norm(@view(initial[:, :, kpoint])' * @view(initial[:, :, kpoint]) - identity_matrix) for kpoint in axes(initial, 3)
-        )
-        initial_isometry <= 1.0e-10 || throw(
-            ArgumentError(
-                "checkpoint localization-initial frame isometry gate failed: $(initial_isometry)",
-            ),
-        )
-        if all(present)
-            projectors = something(state.fixed_subspace_projectors)
-            initial_drift = maximum(
-                norm(
-                    @view(initial[:, :, kpoint]) * @view(initial[:, :, kpoint])' -
-                    @view(projectors[:, :, kpoint]),
-                ) for kpoint in axes(initial, 3)
-            )
-            initial_drift <= 1.0e-12 || throw(
-                ArgumentError(
-                    "checkpoint localization-initial projector gate failed: $(initial_drift)",
-                ),
-            )
+        for kpoint in axes(projectors, 3)
+            frame = @view subspaces[:, :, kpoint]
+            projector = @view projectors[:, :, kpoint]
+            if maximum(abs, projector - frame * frame'; init = 0.0) > 1.0e-6 ||
+               maximum(abs, frame' * frame - I; init = 0.0) > 1.0e-6
+                throw(ArgumentError("checkpoint fixed-subspace projector gate failed"))
+            end
         end
-    end
-    if exact_reference
-        overlaps = optimizer.recursive_localization_overlaps
-        unitaries = optimizer.recursive_localization_unitaries
-        num_wannier = size(state.frames, 2)
-        num_kpoints = size(state.frames, 3)
-        size(overlaps, 1) == num_wannier == size(overlaps, 2) ||
-            throw(DimensionMismatch("checkpoint exact-Wannier overlap band dimensions disagree"))
-        size(overlaps, 4) == num_kpoints ||
-            throw(DimensionMismatch("checkpoint exact-Wannier overlap mesh disagrees"))
-        size(unitaries) == (num_wannier, num_wannier, num_kpoints) ||
-            throw(DimensionMismatch("checkpoint exact-Wannier unitary dimensions disagree"))
-        all(isfinite, overlaps) && all(isfinite, unitaries) ||
-            throw(ArgumentError("checkpoint exact-Wannier recursive state contains NaN or Inf"))
-    end
-    declared_reference =
-        get(result.input_summary, "localization_algorithm", "") == "smv_fletcher_reeves_two_stage"
-    if declared_reference && optimizer.phase in (:localization, :completed) && optimizer.u_steps > 0
-        exact_reference || throw(
-            ArgumentError(
-                "RESTART_SEMANTICS_INCOMPATIBLE: exact-Wannier localization checkpoint lacks recursive overlap/unitary state",
-            ),
-        )
     end
     return nothing
 end
 
-"""Atomically persist one Wannierization result at the exact requested checkpoint path."""
+"""Atomically persist one terminal Wannierization snapshot in schema 3.0 HDF5 format."""
 function write_wannierization_checkpoint_hdf5(
     filename::AbstractString,
     result::WannierizationResult;
@@ -295,26 +173,22 @@ function write_wannierization_checkpoint_hdf5(
 )
     HDF5.enable_complex_support()
     publication_identity = scientific_data_generation(ScientificDataOwner())
-    reference_root === nothing || (reference_root = scientific_reference_root(reference_root))
-    wire_version =
-        reference_root === nothing ? WANNIERIZATION_CHECKPOINT_SCHEMA_VERSION :
-        WANNIERIZATION_REFERENCED_CHECKPOINT_SCHEMA_VERSION
+    wire_version = WANNIERIZATION_CHECKPOINT_SCHEMA_VERSION
     result = _checkpoint_persisted_result(result; publication_identity, wire_version)
     validate_persisted_authority_key(
         get(result.input_summary, "authoritative_hamiltonian", "native_dft"),
     )
     get(result.input_summary, "qualification_scope", "full_parent") == "target_subspace" &&
         _validate_persisted_target_subspace_contract(result.input_summary)
-    _validate_checkpoint_fixed_subspace(result)
+    _validate_terminal_fixed_subspace(result)
     output_path = abspath(filename)
     endswith(output_path, ".sawf.h5") && throw(
         ArgumentError(
-            "new checkpoint output rejects the legacy .sawf.h5 suffix; " *
-            "use .wannierization.h5 (legacy files require external migration)",
+            "new checkpoint output rejects the legacy .sawf.h5 suffix; " * "use .wannierization.h5",
         ),
     )
     published = atomic_hdf5_write(output_path) do temporary
-        HDF5.h5open(temporary, "w") do handle
+        HDF5.h5open(temporary, "w"; libver_bounds = (v"1.8", :latest)) do handle
             attributes = HDF5.attributes(handle)
             converged = result.status in (COMPLETED, COMPLETED_WITH_WARNINGS)
             iterations_completed = isempty(result.history) ? 0 : last(result.history).iteration
@@ -327,8 +201,7 @@ function write_wannierization_checkpoint_hdf5(
             attributes["schema_version"] = wire_version
             attributes["content_authentication"] = "NOT_PERFORMED"
             attributes["status"] = string(result.status)
-            attributes["checkpoint_phase"] =
-                result.status == IN_PROGRESS_CHECKPOINT ? "periodic" : "terminal"
+            attributes["checkpoint_phase"] = "terminal"
             attributes["converged"] = converged
             attributes["production_eligible"] = production_eligible
             attributes["scoped_production_eligible"] = production_eligible
@@ -341,38 +214,12 @@ function write_wannierization_checkpoint_hdf5(
             attributes["convergence_tolerance"] = convergence_tolerance
             attributes["publication_identity"] = publication_identity
             attributes["algorithm_profile"] =
-                get(result.input_summary, "algorithm_profile", "legacy")
-            attributes["effective_algorithm_profile"] =
-                get(result.input_summary, "effective_algorithm_profile", "legacy")
-            attributes["smv_fletcher_reeves_two_stage_protocol"] = get(
+                get(result.input_summary, "algorithm_profile", "auto")
+            attributes["effective_algorithm_profile"] = get(
                 result.input_summary,
-                "smv_fletcher_reeves_two_stage_protocol",
-                "NOT_APPLICABLE",
+                "effective_algorithm_profile",
+                "fast_wannier_engine_v1",
             )
-            for (key, default_value) in (
-                ("smv_fletcher_reeves_two_stage_algorithm_contract_version", "legacy"),
-                ("smv_fletcher_reeves_two_stage_default_selection_reason", "legacy"),
-                ("smv_fletcher_reeves_two_stage_audit_standard_version", "legacy"),
-                ("smv_fletcher_reeves_two_stage_audit_semantic", "legacy"),
-                (
-                    "smv_fletcher_reeves_two_stage_audit_accepted_step_combination_rule",
-                    "NOT_APPLICABLE",
-                ),
-                (
-                    "smv_fletcher_reeves_two_stage_audit_accepted_step_absolute_tolerance",
-                    "NOT_APPLICABLE",
-                ),
-                (
-                    "smv_fletcher_reeves_two_stage_audit_accepted_step_relative_tolerance",
-                    "NOT_APPLICABLE",
-                ),
-                ("smv_fletcher_reeves_two_stage_audit_contract_sha256", "NOT_APPLICABLE"),
-                ("smv_fletcher_reeves_two_stage_audit_status", "AUDIT_NOT_PROVIDED"),
-                ("smv_fletcher_reeves_two_stage_audit_reason", "NOT_AVAILABLE"),
-                ("smv_fletcher_reeves_two_stage_audit_manifest_sha256", "NOT_AVAILABLE"),
-            )
-                attributes[key] = get(result.input_summary, key, default_value)
-            end
             attributes["z_u_stage_semantics"] = get(
                 result.input_summary,
                 "z_u_stage_semantics",
@@ -430,24 +277,31 @@ function write_wannierization_checkpoint_hdf5(
                 get(result.input_summary, "block_partition_policy", "NOT_APPLICABLE")
             attributes["block_partition_policy_definition"] =
                 get(result.input_summary, "block_partition_policy_definition", "NOT_APPLICABLE")
-            attributes["localization_gradient_contract"] =
-                result.input_summary["localization_gradient_contract"]
-            attributes["joint_update_contract"] = result.input_summary["joint_update_contract"]
-            attributes["disentanglement_limit_policy"] =
-                result.input_summary["disentanglement_limit_policy"]
-            attributes["z_seal_class"] = result.input_summary["z_seal_class"]
+            attributes["localization_gradient_contract"] = get(
+                result.input_summary,
+                "localization_gradient_contract",
+                LOCALIZATION_GRADIENT_CONTRACT,
+            )
+            attributes["joint_update_contract"] =
+                get(result.input_summary, "joint_update_contract", JOINT_UPDATE_CONTRACT)
+            attributes["disentanglement_limit_policy"] = get(
+                result.input_summary,
+                "disentanglement_limit_policy",
+                "return_max_iterations",
+            )
+            attributes["z_seal_class"] =
+                get(result.input_summary, "z_seal_class", "NOT_RECORDED")
             attributes["constraint_operation_scope"] =
-                result.input_summary["constraint_operation_scope"]
+                get(result.input_summary, "constraint_operation_scope", "full")
             attributes["constraint_operation_parent_indices"] =
                 get(result.input_summary, "constraint_operation_parent_indices", "NOT_RECORDED")
             attributes["representation_sha256"] =
                 get(result.input_summary, "representation_sha256", "")
-            attributes["restart_complete"] = result.restart_state !== nothing
+            attributes["restart_complete"] = false
             attributes["has_wannier_chk"] = result.wannier_chk !== nothing
             attributes["has_accepted_state"] =
                 get(result.input_summary, "has_accepted_state", "false") == "true"
-            attributes["legacy_terminal_semantics"] =
-                get(result.input_summary, "legacy_terminal_semantics", "false") == "true"
+            attributes["legacy_terminal_semantics"] = false
             attributes["last_attempted_iteration"] =
                 parse(Int, get(result.input_summary, "last_attempted_iteration", "-1"))
             attributes["last_accepted_iteration"] =
@@ -474,8 +328,6 @@ function write_wannierization_checkpoint_hdf5(
                 geometry["reciprocal_lattice"] = chk.recip_lattice
             end
             history = HDF5.create_group(handle, "history")
-            # Explicitly materialize concrete vectors: broadcasted `getfield`
-            # over a heterogeneous field tuple may infer `Vector{Real}`.
             history["iteration"] = Int[entry.iteration for entry in result.history]
             history["spread_total"] = Float64[entry.spread_total for entry in result.history]
             history["spread_standard_deviation"] =
@@ -559,22 +411,6 @@ function write_wannierization_checkpoint_hdf5(
             history["anderson_reason"] = anderson_reasons
             history["cg_restart_reason"] = cg_restart_reasons
             history["joint_acceptance_reason"] = joint_acceptance_reasons
-            HDF5.attributes(history["omega_directional"])["axis_order"] = "direction,iteration"
-            HDF5.attributes(history["iteration_diagnostic_values"])["field_order"] =
-                "omega_total,projector_residual,z_residual,wcc_step_maximum," *
-                "spread_step_maximum,little_group_residual,z_boundary_gap,z_mix_ratio,u_mix_ratio," *
-                "projected_gradient_rms,accepted_u_step_scale,localization_directional_derivative," *
-                "fixed_projector_drift,localization_base_objective,localization_required_change," *
-                "localization_actual_change,minimum_diagonal_phase_margin,cg_beta," *
-                "cg_descent_cosine,maximum_kstar_gradient_rms,omega_i,delta_omega_i," *
-                "joint_transport_minimum_singular_value,joint_transport_maximum_condition"
-            HDF5.attributes(history["iteration_diagnostic_integers"])["field_order"] =
-                "u_inner_sweeps,rejected_steps,localization_backtracking_steps,available," *
-                "minimum_phase_kpoint,minimum_phase_neighbor,minimum_phase_wannier," *
-                "maximum_kstar_gradient_index,z_stability_count,joint_z_backtracking_steps"
-            HDF5.attributes(
-                history["iteration_diagnostic_flags"],
-            )["field_order"] = "anderson_used,anderson_fallback,cg_restarted"
             diagnostics = HDF5.create_group(handle, "diagnostics")
             attributes["diagnostic_count"] = length(result.diagnostics)
             for (index, diagnostic) in enumerate(result.diagnostics)
@@ -593,9 +429,6 @@ function write_wannierization_checkpoint_hdf5(
                 "z_u_stage_semantics",
                 "disentanglement_localization_decoupled_v1",
             )
-            # Mirror the typed eligibility block as root attributes so the
-            # derived qualification is observable without opening the summary
-            # group; the Reader cross-checks these against input_summary.
             for key in WANNIERIZATION_ELIGIBILITY_SUMMARY_KEYS
                 attributes[key] = checkpoint_summary[key]
             end
@@ -622,12 +455,9 @@ function write_wannierization_checkpoint_hdf5(
                 end
                 restart_group = HDF5.create_group(handle, "restart_state")
                 restart_attributes = HDF5.attributes(restart_group)
-                _write_restart_input_definition_hdf5(restart_group, state; reference_root)
                 restart_attributes["iteration"] = state.iteration
                 restart_attributes["elapsed_seconds"] = state.elapsed_seconds
                 restart_group["frames"] = state.frames
-                restart_group["has_z_previous"] = state.z_previous !== nothing
-                state.z_previous === nothing || (restart_group["z_previous"] = state.z_previous)
                 restart_group["has_fixed_subspace"] =
                     state.fixed_subspace_projectors !== nothing &&
                     state.fixed_subspace_frames !== nothing
@@ -637,108 +467,19 @@ function write_wannierization_checkpoint_hdf5(
                 )
                 state.fixed_subspace_frames === nothing ||
                     (restart_group["fixed_subspace_frames"] = state.fixed_subspace_frames)
-                restart_group["has_localization_initial_frames"] =
-                    state.localization_initial_frames !== nothing
-                state.localization_initial_frames === nothing || (
-                    restart_group["localization_initial_frames"] =
-                        state.localization_initial_frames
-                )
                 restart_group["centers_cartesian"] = state.centers_cartesian
                 restart_group["spreads_angstrom2"] = state.spreads_angstrom2
                 restart_group["convergence_values"] = state.convergence_values
                 restart_group["included_bands"] = Matrix{UInt8}(state.included_bands)
                 optimizer = HDF5.create_group(restart_group, "optimizer")
                 optimizer_attributes = HDF5.attributes(optimizer)
-                _write_restart_branch_definition_hdf5(
-                    optimizer,
-                    state.optimizer_state;
-                    qualified = state.input_definition!==nothing,
-                )
-                optimizer_attributes["strategy"] = String(state.optimizer_state.strategy)
-                optimizer_attributes["z_mix_ratio"] = state.optimizer_state.z_mix_ratio
-                optimizer_attributes["u_mix_ratio"] = state.optimizer_state.u_mix_ratio
-                optimizer_attributes["improvement_streak"] =
-                    state.optimizer_state.improvement_streak
-                optimizer_attributes["rejected_steps"] = state.optimizer_state.rejected_steps
-                optimizer_attributes["previous_merit"] = state.optimizer_state.previous_merit
                 optimizer_attributes["phase"] = String(state.optimizer_state.phase)
-                optimizer_attributes["z_stability_count"] =
-                    state.optimizer_state.z_stability_count
-                optimizer_attributes["u_stability_count"] =
-                    state.optimizer_state.u_stability_count
                 optimizer_attributes["z_steps"] = state.optimizer_state.z_steps
                 optimizer_attributes["u_steps"] = state.optimizer_state.u_steps
-                optimizer_attributes["disentanglement_steps"] = state.optimizer_state.z_steps
-                optimizer_attributes["localization_steps"] = state.optimizer_state.u_steps
-                optimizer_attributes["disentanglement_status"] =
-                    state.optimizer_state.phase in (:localization, :completed) ? "COMPLETED" :
-                    "IN_PROGRESS"
-                optimizer_attributes["localization_status"] =
-                    state.optimizer_state.phase == :completed ? "COMPLETED" :
-                    state.optimizer_state.phase == :localization ? "IN_PROGRESS" : "NOT_STARTED"
-                optimizer_attributes["epoch"] = state.optimizer_state.epoch
-                optimizer_attributes["last_accepted_u_step_scale"] =
-                    state.optimizer_state.last_accepted_u_step_scale
-                optimizer_attributes["gradient_fallback_active"] =
-                    state.optimizer_state.gradient_fallback_active
-                optimizer_attributes["gradient_steps"] = state.optimizer_state.gradient_steps
-                optimizer_attributes["u_cg_iteration"] = state.optimizer_state.u_cg_iteration
-                optimizer_attributes["u_cg_restart_count"] =
-                    state.optimizer_state.u_cg_restart_count
-                optimizer_attributes["last_cg_beta"] = state.optimizer_state.last_cg_beta
-                optimizer_attributes["last_cg_restart_reason"] =
-                    String(state.optimizer_state.last_cg_restart_reason)
-                optimizer_attributes["last_anderson_reason"] =
-                    String(state.optimizer_state.last_anderson_reason)
-                optimizer_attributes["u_phase_contract"] =
-                    state.optimizer_state.u_phase_contract
-                optimizer_attributes["u_active_orbit_count"] =
-                    state.optimizer_state.u_active_orbit_count
-                optimizer_attributes["u_generalized_gradient_rms"] =
-                    state.optimizer_state.u_generalized_gradient_rms
-                optimizer_attributes["last_u_optimizer_restart_reason"] =
-                    String(state.optimizer_state.last_u_optimizer_restart_reason)
-                optimizer_attributes["recursive_localization_omega_i"] =
-                    state.optimizer_state.recursive_localization_omega_i
-                optimizer_attributes["best_polar_objective"] =
-                    state.optimizer_state.best_polar_objective
-                optimizer["residual_reference"] = Float64[
-                    value for value in state.optimizer_state.residual_reference if value !== nothing
-                ]
-                HDF5.attributes(optimizer["residual_reference"])["field_order"] =
-                    state.optimizer_state.residual_reference[3] === nothing ?
-                    "projector,z,spread" : "projector,z,frame_distance,spread"
-                optimizer["previous_u_gradient"] = state.optimizer_state.previous_u_gradient
-                optimizer["previous_u_direction"] = state.optimizer_state.previous_u_direction
-                optimizer["recursive_localization_overlaps"] =
-                    state.optimizer_state.recursive_localization_overlaps
-                optimizer["recursive_localization_unitaries"] =
-                    state.optimizer_state.recursive_localization_unitaries
-                optimizer["best_polar_frames"] = state.optimizer_state.best_polar_frames
-                optimizer["best_polar_centers"] = state.optimizer_state.best_polar_centers
-                optimizer["best_polar_spreads"] = state.optimizer_state.best_polar_spreads
                 optimizer["disentanglement_objective_history"] =
                     state.optimizer_state.disentanglement_objective_history
                 optimizer["localization_objective_history"] =
                     state.optimizer_state.localization_objective_history
-                optimizer["localization_trial_step_scales"] =
-                    state.optimizer_state.localization_trial_step_scales
-                optimizer["localization_trial_objectives"] =
-                    state.optimizer_state.localization_trial_objectives
-                optimizer["localization_trial_required_changes"] =
-                    state.optimizer_state.localization_trial_required_changes
-                optimizer["localization_trial_actual_changes"] =
-                    state.optimizer_state.localization_trial_actual_changes
-                optimizer["localization_trial_directional_derivatives"] =
-                    state.optimizer_state.localization_trial_directional_derivatives
-                optimizer["localization_projector_drift_history"] =
-                    state.optimizer_state.localization_projector_drift_history
-                optimizer["localization_trial_iterations"] =
-                    state.optimizer_state.localization_trial_iterations
-                optimizer["localization_trial_sweeps"] =
-                    state.optimizer_state.localization_trial_sweeps
-                optimizer["localization_trial_accepted"] =
-                    state.optimizer_state.localization_trial_accepted
             end
             HDF5.flush(handle)
         end

@@ -23,7 +23,6 @@ EXPECTED_JOB_NAMES = {
     "full-shard (wannier-core)",
     "full-shard (scientific-contracts)",
     "full-shard (thread-determinism)",
-    "full-shard (star-gauge-thread)",
     "mpi-only",
     "ci-required",
 }

@@ -1,10 +1,15 @@
-# Explicit failed-export recovery
+# Explicit failed-export recovery (retired on active fast-engine path)
 
-Development candidate; execution qualification is tracked outside this frozen source.
+> **Status note**: On the current promoted `WannierNLQGWannier` fast-engine construction
+> path, `initialization = "restart"` and `checkpoint.recovery = "export"` are retired
+> and rejected at preflight. Terminal checkpoints remain readable for inspection; re-run
+> construction or invoke `export_wannierization_tb` directly from the accepted state.
+> The text below is retained as historical contract documentation for the retired legacy
+> solver restart layer.
 
-The normalized TOML entry accepts `checkpoint.recovery="export"` together with
+The retired legacy normalized TOML entry accepted `checkpoint.recovery="export"` together with
 `checkpoint.restart_hdf5`, `solver.initialization="restart"`, and both stage limits
-set to zero. The default `recovery="continue"` retains ordinary restart semantics.
+set to zero. The default `recovery="continue"` was the retired legacy restart mode.
 
 An export retry accepts only a checkpoint whose active errors are exclusively
 `TB_EXPORT_FAILED`, with no recorded successful exported artifact. All accepted-state,

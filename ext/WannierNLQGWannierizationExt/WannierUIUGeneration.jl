@@ -252,7 +252,6 @@ function _validate_operator_target_contract_config(
     # The realized gauge is checked against the complete frame by
     # _validate_operator_target_contract_frame after strict source replay.
     expected_target_gauge =
-        authority isa SymmetrizedDFTHamiltonian ? SYMMETRIZED_DFT_BAND_GAUGE :
         authority isa NativeDFTHamiltonian ? SAWF_COMPLETED_NATIVE_DFT_BAND_GAUGE :
         throw(ArgumentError("unsupported authoritative Hamiltonian backend"))
     contract.target_band_gauge == expected_target_gauge ||
@@ -630,9 +629,6 @@ _qe_uiu_entry_bytes(entry::QEUIUCacheEntry) =
     Base.summarysize(entry.point.coefficients) +
     Base.summarysize(entry.point.energies_ev) +
     Base.summarysize(entry.beta_overlap)
-
-"""Read incremental accounting without traversing every cached array."""
-_qe_uiu_cache_resident_bytes(cache::QEUIUWavefunctionCache) = cache.resident_bytes
 
 """Release the oldest entry and update its exact resident-byte accounting."""
 function _qe_uiu_evict_oldest!(cache::QEUIUWavefunctionCache)
@@ -1803,56 +1799,6 @@ function _uiu_provenance_payload(
         "julia_version" => string(VERSION),
         "julia_threads" => Threads.nthreads(),
         "diagnostics" => diagnostics,
-    )
-end
-
-"""Publish fail-closed provenance without publishing an unqualified uIu artifact."""
-function _uiu_failed_result(
-    config,
-    state,
-    gauge_contract,
-    paths,
-    fingerprint,
-    mmn_parity,
-    diagnostics,
-)
-    peak_memory = try
-        Int(Sys.maxrss())
-    catch
-        0
-    end
-    payload = _uiu_provenance_payload(
-        config,
-        state,
-        gauge_contract,
-        paths,
-        fingerprint,
-        mmn_parity,
-        NaN,
-        NaN,
-        false,
-        0,
-        String[],
-        peak_memory,
-        diagnostics,
-    )
-    _uiu_atomic_json(paths.provenance, payload)
-    artifacts = Dict("provenance_json" => paths.provenance)
-    return WannierUIUGenerationResult(
-        state.native.source_code,
-        state.topology.num_bands,
-        state.topology.num_kpts,
-        state.topology.num_neighbors,
-        state.generalized_norm,
-        mmn_parity,
-        NaN,
-        NaN,
-        false,
-        0,
-        peak_memory,
-        artifacts,
-        state.input_sha256,
-        diagnostics,
     )
 end
 

@@ -3,10 +3,6 @@ include(joinpath(@__DIR__, "WannierizationPrimitivesContracts.jl"))
 include(joinpath(@__DIR__, "WannierizationOrdinaryContracts.jl"))
 include(joinpath(@__DIR__, "WannierizationWinMeshSyntaxContracts.jl"))
 
-include(joinpath(@__DIR__, "WannierizationCurrentOptimizerContracts.jl"))
-
-include(joinpath(@__DIR__, "WannierizationStageAcceptanceContracts.jl"))
-
 include(joinpath(@__DIR__, "WannierizationRepresentationContracts.jl"))
 
 include(joinpath(@__DIR__, "WannierizationStatusContracts.jl"))

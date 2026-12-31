@@ -71,7 +71,7 @@ function check_normalized_wannierization_guide(text::AbstractString)
         )
     end
     source = read(
-        joinpath(ROOT, "ext", "WannierNLQGWannierizationExt", "hdf5", "FixedSubspace.jl"),
+        joinpath(ROOT, "ext", "WannierNLQGWannierizationExt", "hdf5", "TerminalSnapshotHelpers.jl"),
         String,
     )
     found = match(r"const WANNIERIZATION_CHECKPOINT_SCHEMA_VERSION\s*=\s*\"([^\"]+)\"", source)
@@ -128,7 +128,7 @@ config_groups = (
 )
 leaf_count = sum(length(fieldnames(group_type)) for (_, group_type) in config_groups)
 documentation_check(
-    leaf_count == 77 &&
+    leaf_count == 78 &&
         Set(fieldnames(WannierNLQG.Wannierization.WannierizationCheckpointConfig)) == Set((
             :restart_hdf5,
             :checkpoint_hdf5,
@@ -137,7 +137,7 @@ documentation_check(
             :storage,
             :reference_root,
         )),
-    "grouped Julia compatibility configuration must contain the 77 declared leaves and checkpoint storage fields",
+    "grouped Julia compatibility configuration must contain the 78 declared leaves and checkpoint storage fields",
 )
 
 documentation_check(

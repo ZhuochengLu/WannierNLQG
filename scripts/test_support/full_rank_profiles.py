@@ -23,6 +23,6 @@ def mpi_cpu_slots(name='legacy16'):
     """Count the maximum declared ranks plus the serial test driver."""
     plan = contract(name)['mpi_rank_plan']
     ranks = [plan['other_maximum_ranks']]
-    for key in ('checkpoint_definition', 'native_definition', 'wannierization', 'adaptive', 'affine'):
+    for key in ('checkpoint_definition', 'native_definition', 'adaptive', 'affine'):
         ranks.extend(plan.get(key, []))
     return max(ranks) + 1

@@ -177,7 +177,7 @@ def _path_contract(path: str | Path, point_count: int, table_kpoints: np.ndarray
     schema = payload.get("schema")
     if schema == "wanniernlqg.kpath":
         if payload.get("schema_version") != "2.0":
-            raise VisualizationError("unsupported WannierNLQG kpath schema_version; explicitly migrate old sidecars with scripts/migrate_kpath.py")
+            raise VisualizationError("unsupported WannierNLQG kpath schema_version; regenerate a schema 2.0 kpath sidecar with the current WannierNLQG writer (the legacy migrate_kpath.py tool was retired)")
         if int(payload.get("total_kpoints", -1)) != point_count:
             raise VisualizationError("band path total_kpoints disagrees with the energy data")
         if payload.get("distance_unit") != "A^-1":

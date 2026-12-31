@@ -141,4 +141,60 @@ end
         end
     end
 end
+
+@testset "Cubature batch evaluator owns distinct node buffers by default (P2-01)" begin
+    resp_rt = WannierNLQG.WannierNLQGResponses.Runtime
+    domain = IntegrationDomain(; lower = (0.0, 0.0), upper = (1.0, 1.0))
+    algorithm = HAdaptiveCubature(;
+        atol = 0.0,
+        rtol = 1.0e-12,
+        max_evaluations = 200,
+        initial_divisions = 2,
+    )
+    integrand(x) = sin(2.0 * x[1] + 0.5) * cos(3.0 * x[2] - 0.25)
+
+    captured = Vector{Vector{resp_rt.HCubature.SVector{2, Float64}}}()
+    val_safe, est_safe, cnt_safe = resp_rt._response_cubature_count(
+        nodes -> begin
+            push!(captured, nodes)
+            [integrand(node) for node in nodes]
+        end,
+        identity,
+        domain,
+        algorithm,
+    )
+    @test length(captured) >= 4
+    # Every stored box vector must be distinct and retain its own box center coordinate.
+    for i in 1:length(captured), j in (i + 1):length(captured)
+        @test captured[i] !== captured[j]
+    end
+    @test length(unique(first.(captured[1:4]))) == 4
+
+    # Opt-in reuse_nodes_buffer = true matches the safe default bit-for-bit on pure evaluators.
+    val_reuse, est_reuse, cnt_reuse = resp_rt._response_cubature_count(
+        nodes -> [integrand(node) for node in nodes],
+        identity,
+        domain,
+        algorithm;
+        reuse_nodes_buffer = true,
+    )
+    @test reinterpret(UInt8, [val_safe]) == reinterpret(UInt8, [val_reuse])
+    @test reinterpret(UInt8, [est_safe]) == reinterpret(UInt8, [est_reuse])
+    @test cnt_safe == cnt_reuse
+
+    # Mutating the vector passed to batch_evaluator under the default safe mode must not break replay.
+    val_mut, est_mut, cnt_mut = resp_rt._response_cubature_count(
+        nodes -> begin
+            out = [integrand(node) for node in nodes]
+            nodes[1] = resp_rt.HCubature.SVector(-999.0, -999.0)
+            out
+        end,
+        identity,
+        domain,
+        algorithm,
+    )
+    @test reinterpret(UInt8, [val_mut]) == reinterpret(UInt8, [val_safe])
+    @test reinterpret(UInt8, [est_mut]) == reinterpret(UInt8, [est_safe])
+    @test cnt_mut == cnt_safe
+end
 end

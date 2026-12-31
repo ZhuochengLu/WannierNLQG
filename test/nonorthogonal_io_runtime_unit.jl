@@ -574,16 +574,31 @@ end
         @test layout.channel_count == 2
     end
     derivative_plan = M.compile_matrix_plan(M.MatrixElementRequest(M.HAMILTONIAN_DERIVATIVES))
-    @test M.MixedFourierLayout(derivative_plan, limited).groups ==
-          [:H, :S, :nao_dH, :nao_dS, :nao_ddH, :nao_ddS]
-    @test M.MixedFourierLayout(derivative_plan, limited).channel_count == 26
-    expected_groups = [:H, :S, :nao_dH, :nao_dS, :nao_ddH, :nao_ddS, :nao_r, :nao_dr]
+    @test M.MixedFourierLayout(derivative_plan, limited).groups == [:H, :S, :nao_dH, :nao_dS]
+    @test M.MixedFourierLayout(derivative_plan, limited).channel_count == 8
+    iqmk_plan = M.compile_matrix_plan(
+        M.MatrixElementRequest(M.BERRY_CONNECTION);
+        source_gauge_required = false,
+    )
+    @test M.MixedFourierLayout(iqmk_plan, model).groups == [:H, :S, :nao_dH, :nao_dS, :nao_r]
+    @test M.MixedFourierLayout(iqmk_plan, model).channel_count == 11
+    lor_plan = M.compile_matrix_plan(
+        M.MatrixElementRequest(M.BERRY_CONNECTION, M.VELOCITY_VERTICES, M.WANNIER_CURVATURE);
+        source_gauge_required = false,
+    )
+    @test M.MixedFourierLayout(lor_plan, model).groups ==
+          [:H, :S, :nao_dH, :nao_dS, :nao_ddS, :nao_r, :nao_dr]
+    @test M.MixedFourierLayout(lor_plan, model).channel_count == 29
+    full_expected_groups = [:H, :S, :nao_dH, :nao_dS, :nao_ddH, :nao_ddS, :nao_r, :nao_dr]
+    ic_expected_groups = [:H, :S, :nao_dH, :nao_dS, :nao_r]
     runtime = WannierNLQG.Runtime
     mktempdir() do output
         for convention in ("Convention_I", "Convention_II"),
             dimension in 1:3,
             quantity in ("SC", "IC", "SHG")
 
+            expected_groups = quantity == "IC" ? ic_expected_groups : full_expected_groups
+            expected_channels = quantity == "IC" ? 11 : 38
             physics =
                 quantity == "SHG" ?
                 SHGParameters(photon_energies = [0.8], fermi_energy = 0.4, temperature = 300.0) :
@@ -618,13 +633,613 @@ end
             plan = runtime.bundle_matrix_element_plan([spec], effective)
             layout = M.MixedFourierLayout(plan, model)
             @test layout.groups == expected_groups
-            @test layout.channel_count == 38
+            @test layout.channel_count == expected_channels
             graph = runtime.fourier_task_offset_graph(effective, spec, plan)
             @test !isempty(graph)
             @test all(groups == expected_groups for groups in values(graph))
             @test all(groups !== layout.groups for groups in values(graph))
             @test !ispath(config.output.output_root)
         end
+    end
+end
+
+@testset "TaskConfig scoped sharing for NonorthogonalLocalizedInput" begin
+    model = Main.NonorthogonalLocalizedUnit.localized_chain(; moving = false)
+    param_vec = [1.25, -0.5]
+    input = C.NonorthogonalLocalizedInput(
+        model;
+        parameters = (tag = "shared_probe", weights = param_vec),
+        copy_data = false,
+    )
+    band_task = TaskSpec(
+        id = "shared_band",
+        quantity = "Band",
+        physics = BandParameters(fermi_energy = 0.0),
+    )
+    lor_task = TaskSpec(
+        id = "shared_lor",
+        quantity = "LOR",
+        method = "Conventional",
+        physics = LinearOpticalResponseParameters(
+            photon_energies = [0.6, 1.2],
+            fermi_energy = 0.0,
+            temperature = 300.0,
+            relaxation = SeparateRelaxation(gamma_intra_ev = 0.05, gamma_inter_ev = 0.05),
+        ),
+        numerics = nothing,
+        observable = FullTensor(),
+    )
+    sc_task = TaskSpec(
+        id = "shared_sc",
+        quantity = "SC",
+        method = "Conventional",
+        physics = OpticalParameters(
+            photon_energies = [0.8, 1.2],
+            fermi_energy = 0.0,
+            temperature = 0.0,
+        ),
+        numerics = Numerics(denominator_regularization = 0.001, broadening = 0.12),
+        observable = FullTensor(),
+    )
+    mktempdir() do dir
+        sampling = BZMesh(k_mesh = (2, 1), spatial_dimension = 3)
+        exec = ExecutionOptions(fourier_backend = "direct")
+        out1 = OutputOptions(output_root = joinpath(dir, "run1"), progress_enabled = false)
+        out2 = OutputOptions(output_root = joinpath(dir, "run2"), progress_enabled = false)
+        cfg1 = TaskConfig(
+            model = input,
+            sampling = sampling,
+            tasks = [lor_task],
+            execution = exec,
+            output = out1,
+        )
+        cfg2 = TaskConfig(
+            model = input,
+            sampling = sampling,
+            tasks = [sc_task],
+            execution = exec,
+            output = out2,
+        )
+        # 1. Default sharing on same rank for NonorthogonalLocalizedInput.
+        @test cfg1.model === input
+        @test cfg2.model === input
+        @test cfg1.model === cfg2.model
+        @test cfg1.tasks !== cfg2.tasks
+
+        # 2. Explicit copy_model=true creates an independent deep copy with a fresh ScientificDataOwner.
+        cfg_copy = TaskConfig(
+            model = input,
+            sampling = sampling,
+            tasks = [lor_task],
+            execution = exec,
+            output = OutputOptions(
+                output_root = joinpath(dir, "copy_run"),
+                progress_enabled = false,
+            ),
+            copy_model = true,
+        )
+        @test cfg_copy.model !== input
+        @test cfg_copy.model.model !== input.model
+        @test cfg_copy.model.model.hamiltonian_r !== input.model.hamiltonian_r
+        @test C.scientific_data_generation(cfg_copy.model) != C.scientific_data_generation(input)
+
+        # 3. Non-localized inputs keep defensive copying and reject copy_model=false.
+        file_model = ModelInput(model_file = "synthetic_tb.dat", case_root = dir)
+        @test_throws ArgumentError TaskConfig(
+            model = file_model,
+            sampling = sampling,
+            tasks = [sc_task],
+            execution = exec,
+            output = out1,
+            copy_model = false,
+        )
+        tb_input = RealSpaceTBInput(
+            lattice = Matrix{Float64}(I, 3, 3),
+            r_vectors = zeros(Int, 3, 1),
+            hamiltonian_r = reshape(ComplexF64[0.4 0.1; 0.1 -0.4], 2, 2, 1),
+            orbital_positions = zeros(3, 2),
+            parameters = (k = [1.0],),
+        )
+        cfg_tb = TaskConfig(
+            model = tb_input,
+            sampling = sampling,
+            tasks = [sc_task],
+            execution = exec,
+            output = out1,
+        )
+        @test cfg_tb.model !== tb_input
+        @test_throws ArgumentError TaskConfig(
+            model = tb_input,
+            sampling = sampling,
+            tasks = [sc_task],
+            execution = exec,
+            output = out1,
+            copy_model = false,
+        )
+        ak_input = AnalyticKInput(
+            hamiltonian = (k, p) -> ComplexF64[0.4 0.1; 0.1 -0.4],
+            num_orbitals = 2,
+            lattice = Matrix{Float64}(I, 3, 3),
+            basis = :fixed_orthonormal,
+            source_file = @__FILE__,
+        )
+        cfg_ak = TaskConfig(
+            model = ak_input,
+            sampling = sampling,
+            tasks = [sc_task],
+            execution = exec,
+            output = out1,
+        )
+        @test cfg_ak.model !== ak_input
+        @test_throws ArgumentError TaskConfig(
+            model = ak_input,
+            sampling = sampling,
+            tasks = [sc_task],
+            execution = exec,
+            output = out1,
+            copy_model = false,
+        )
+
+        # 4. Pre/post byte invariance of shared H/S/r, raw arrays, and parameters across full run().
+        h_before = copy(reinterpret(UInt8, vec(input.model.hamiltonian_r)))
+        s_before = copy(reinterpret(UInt8, vec(input.model.overlap_r)))
+        r_before = copy(reinterpret(UInt8, vec(input.model.position_r)))
+        rh_before = copy(reinterpret(UInt8, vec(input.model.raw_hamiltonian_r)))
+        rs_before = copy(reinterpret(UInt8, vec(input.model.raw_overlap_r)))
+        rr_before = copy(reinterpret(UInt8, vec(input.model.raw_position_r)))
+        p_before = copy(input.parameters.weights)
+        r1 = WannierNLQG.run(cfg1)
+        r2 = WannierNLQG.run(cfg2)
+        rcopy = WannierNLQG.run(cfg_copy)
+        @test !isempty(r1.outputs) && !isempty(r2.outputs) && !isempty(rcopy.outputs)
+        @test reinterpret(UInt8, vec(input.model.hamiltonian_r)) == h_before
+        @test reinterpret(UInt8, vec(input.model.overlap_r)) == s_before
+        @test reinterpret(UInt8, vec(input.model.position_r)) == r_before
+        @test reinterpret(UInt8, vec(input.model.raw_hamiltonian_r)) == rh_before
+        @test reinterpret(UInt8, vec(input.model.raw_overlap_r)) == rs_before
+        @test reinterpret(UInt8, vec(input.model.raw_position_r)) == rr_before
+        @test input.parameters.weights == p_before
+        # Shared run and explicit-copy run produce byte-identical response files.
+        dats1 = sort(filter(p -> endswith(p, ".dat"), r1.outputs); by = basename)
+        datsc = sort(filter(p -> endswith(p, ".dat"), rcopy.outputs); by = basename)
+        @test !isempty(dats1)
+        @test basename.(dats1) == basename.(datsc)
+        for (p1, pc) in zip(dats1, datsc)
+            @test read(p1) == read(pc)
+        end
+
+        # 5. Independent per-thread workspaces sharing one read-only model do not cross-contaminate.
+        req = M.MatrixElementRequest(
+            M.SPECTRUM,
+            M.BERRY_CONNECTION;
+            spatial_dimension = 3,
+            denominator_regularization = 0.001,
+        )
+        plan = M.compile_matrix_plan(req; source_gauge_required = false)
+        k_list = [[0.07, 0.11, 0.19], [0.23, 0.31, 0.41], [0.43, 0.17, 0.29]]
+        ref_e = [
+            copy(
+                M.compute_kpoint!(
+                    M.prepare_real_space!(M.MatrixElementWorkspace(input.model, plan), input.model),
+                    input.model,
+                    k,
+                ).spectrum.energies,
+            ) for k in k_list
+        ]
+        tasks_t = [
+            Threads.@spawn begin
+                ws = M.prepare_real_space!(M.MatrixElementWorkspace(input.model, plan), input.model)
+                [copy(M.compute_kpoint!(ws, input.model, k).spectrum.energies) for k in k_list]
+            end for _ in 1:4
+        ]
+        for t in tasks_t
+            @test fetch(t) == ref_e
+        end
+
+        # 6. Shared owner invalidation affects both shared configs, but NOT the explicit copy.
+        C.invalidate_scientific_data!(input)
+        @test_throws r"Scientific data owner has been invalidated" WannierNLQG.run(cfg1)
+        @test_throws r"Scientific data owner has been invalidated" WannierNLQG.run(cfg2)
+        @test_throws ArgumentError TaskConfig(
+            model = input,
+            sampling = sampling,
+            tasks = [band_task],
+            execution = exec,
+            output = out1,
+        )
+        @test !isempty(C.scientific_data_generation(cfg_copy.model))
+        cfg_copy2 = TaskConfig(
+            model = cfg_copy.model,
+            sampling = sampling,
+            tasks = [lor_task],
+            execution = exec,
+            output = OutputOptions(
+                output_root = joinpath(dir, "copy_run2"),
+                progress_enabled = false,
+            ),
+        )
+        @test !isempty(WannierNLQG.run(cfg_copy2).outputs)
+    end
+end
+
+@testset "Compact localized retain_raw=false responses, diagnostics, and progress reports" begin
+    # Raw model with a small finite defect so warning, projection, and raw-vs-effective diagnostics are nontrivial.
+    lat = Matrix{Float64}(I, 3, 3)
+    rv = Int[0 1 -1; 0 0 0; 0 0 0]
+    hr = zeros(ComplexF64, 2, 2, 3)
+    sr = zeros(ComplexF64, 2, 2, 3)
+    pr = zeros(ComplexF64, 2, 2, 3, 3)
+    hr[:, :, 1] .= ComplexF64[0.4 0.8 + 1e-6im; 0.8 -0.4]
+    hr[:, :, 2] .= ComplexF64[0.0 0.5; 0.0 0.0]
+    hr[:, :, 3] .= ComplexF64[0.0 0.0; 0.5 0.0]
+    sr[:, :, 1] .= ComplexF64[1.0 0.05; 0.05 1.0]
+    pr[1, 1, 1, 1] = 0.1
+    pr[2, 2, 1, 1] = 0.35
+    pr[1, 2, 1, 1] = 0.04
+    pr[2, 1, 1, 1] = 0.04
+
+    m_ret = @test_logs (:warn, r"retain raw arrays") C.NonorthogonalLocalizedModel(
+        lattice = lat,
+        r_vectors = rv,
+        hamiltonian_r = hr,
+        overlap_r = sr,
+        position_r = pr,
+        representation_tolerance = 1e-10,
+        retain_raw = true,
+    )
+    m_cmp = @test_logs (:warn, r"do not retain raw arrays") C.NonorthogonalLocalizedModel(
+        lattice = lat,
+        r_vectors = rv,
+        hamiltonian_r = hr,
+        overlap_r = sr,
+        position_r = pr,
+        representation_tolerance = 1e-10,
+        retain_raw = false,
+    )
+    @test m_cmp.raw_arrays_retained === false
+    @test m_cmp.hamiltonian_r == m_ret.hamiltonian_r
+    @test m_cmp.overlap_r == m_ret.overlap_r
+    @test m_cmp.position_r == m_ret.position_r
+    @test m_cmp.representation_diagnostics == m_ret.representation_diagnostics
+
+    # Point & workspace diagnostics: compact mode skips raw FFT and sets 4 original_* to nothing.
+    plan = M.compile_matrix_plan(M.MatrixElementRequest(M.SPECTRUM); source_gauge_required = false)
+    ws_ret = M.MatrixElementWorkspace(m_ret, plan)
+    ws_cmp = M.MatrixElementWorkspace(m_cmp, plan)
+    ws_empty = M.MatrixElementWorkspace(m_cmp, plan)
+    sp_ret = M.compute_spectrum!(ws_ret, m_ret, [0.13, 0.21, 0.37])
+    sp_cmp = M.compute_spectrum!(ws_cmp, m_cmp, [0.13, 0.21, 0.37])
+    @test sp_cmp.energies == sp_ret.energies
+    @test sp_cmp.eigenvectors == sp_ret.eigenvectors
+
+    d_ret = M.nonorthogonal_metric_diagnostics(ws_ret)
+    d_cmp = M.nonorthogonal_metric_diagnostics(ws_cmp)
+    @test d_ret.raw_diagnostics_status == :evaluated
+    @test d_ret.original_normalized_eigen_residual > 0.0
+    @test d_cmp.raw_diagnostics_status == :not_evaluated_raw_not_retained
+    @test d_cmp.original_normalized_eigen_residual === nothing
+    @test d_cmp.original_metric_normalization_residual === nothing
+    @test d_cmp.original_metric_projection_effect === nothing
+    @test d_cmp.original_metric_triangle_effect === nothing
+    @test d_cmp.effective_normalized_eigen_residual == d_ret.effective_normalized_eigen_residual
+    @test d_cmp.effective_metric_normalization_residual ==
+          d_ret.effective_metric_normalization_residual
+
+    mesh_cmp = M.nonorthogonal_metric_diagnostics(ws_cmp; scope = :workspace)
+    @test mesh_cmp.measurements[:spectrum_evaluations] == 1.0
+    @test mesh_cmp.measurements[:raw_spectrum_evaluations] == 0.0
+    @test !haskey(mesh_cmp.measurements, :original_normalized_eigen_residual)
+    # Merging with an empty-work workspace keeps exact counts and null raw measurements.
+    merged = WannierNLQG.Runtime.progress_localized_run_diagnostics!([ws_cmp, ws_empty], nothing)
+    @test merged.raw_diagnostics_status == :not_evaluated_raw_not_retained
+    @test merged.raw_measurements.original_normalized_eigen_residual === nothing
+    @test merged.raw_measurements.original_metric_normalization_residual === nothing
+    @test merged.raw_measurements.original_metric_projection_effect === nothing
+    @test merged.measurements == mesh_cmp.measurements
+
+    # Full run() parity across LOR, SC, IC, SHG with progress_enabled=true (text + JSONL).
+    tasks = [
+        TaskSpec(
+            id = "cmp_lor",
+            quantity = "LOR",
+            method = "Conventional",
+            physics = LinearOpticalResponseParameters(
+                photon_energies = [0.7, 1.4],
+                fermi_energy = 0.0,
+                temperature = 300.0,
+                relaxation = SeparateRelaxation(gamma_intra_ev = 0.05, gamma_inter_ev = 0.05),
+            ),
+            numerics = nothing,
+            observable = FullTensor(),
+        ),
+        TaskSpec(
+            id = "cmp_sc",
+            quantity = "SC",
+            method = "Conventional",
+            physics = OpticalParameters(
+                photon_energies = [0.8, 1.2],
+                fermi_energy = 0.0,
+                temperature = 300.0,
+            ),
+            numerics = Numerics(denominator_regularization = 0.001, broadening = 0.12),
+            observable = FullTensor(),
+        ),
+        TaskSpec(
+            id = "cmp_ic",
+            quantity = "IC",
+            method = "Conventional",
+            physics = OpticalParameters(
+                photon_energies = [0.8, 1.2],
+                fermi_energy = 0.0,
+                temperature = 300.0,
+            ),
+            numerics = Numerics(denominator_regularization = 0.001, broadening = 0.12),
+            observable = FullTensor(),
+        ),
+        TaskSpec(
+            id = "cmp_shg",
+            quantity = "SHG",
+            method = "Conventional",
+            physics = SHGParameters(
+                photon_energies = [0.7, 1.1],
+                fermi_energy = 0.0,
+                temperature = 300.0,
+            ),
+            numerics = Numerics(
+                denominator_regularization = 0.001,
+                intermediate_regularization = 0.01,
+                broadening = 0.12,
+                eta_correction = false,
+            ),
+            observable = FullTensor(),
+        ),
+    ]
+    mktempdir() do dir
+        sampling = BZMesh(k_mesh = (2, 1), spatial_dimension = 3)
+        exec = ExecutionOptions(fourier_backend = "direct")
+        r_ret = WannierNLQG.run(
+            TaskConfig(
+                model = C.NonorthogonalLocalizedInput(m_ret; copy_data = false),
+                sampling = sampling,
+                tasks = tasks,
+                execution = exec,
+                output = OutputOptions(output_root = joinpath(dir, "ret"), progress_enabled = true),
+            ),
+        )
+        r_cmp = WannierNLQG.run(
+            TaskConfig(
+                model = C.NonorthogonalLocalizedInput(m_cmp; copy_data = false),
+                sampling = sampling,
+                tasks = tasks,
+                execution = exec,
+                output = OutputOptions(output_root = joinpath(dir, "cmp"), progress_enabled = true),
+            ),
+        )
+        dats_ret = sort(filter(p -> endswith(p, ".dat"), r_ret.outputs); by = basename)
+        dats_cmp = sort(filter(p -> endswith(p, ".dat"), r_cmp.outputs); by = basename)
+        @test !isempty(dats_ret) && basename.(dats_ret) == basename.(dats_cmp)
+        for (p1, p2) in zip(dats_ret, dats_cmp)
+            @test read(p1) == read(p2)
+        end
+        out_files = String[]
+        jsonl_files = String[]
+        for (root, _, files) in walkdir(joinpath(dir, "cmp"))
+            for fname in files
+                fname == "WannierNLQG.out" && push!(out_files, joinpath(root, fname))
+                fname == "progress.jsonl" && push!(jsonl_files, joinpath(root, fname))
+            end
+        end
+        @test !isempty(out_files) && !isempty(jsonl_files)
+        out_text = join(read.(out_files, String), "\n")
+        jsonl_text = join(read.(jsonl_files, String), "\n")
+        @test occursin("raw arrays not retained", out_text)
+        @test occursin("raw arrays not retained; not evaluated", out_text)
+        @test occursin("\"raw_diagnostics_status\":\"not_evaluated_raw_not_retained\"", jsonl_text)
+        @test occursin("\"original_normalized_eigen_residual\":null", jsonl_text)
+        @test occursin("\"original_metric_normalization_residual\":null", jsonl_text)
+        @test occursin("\"original_metric_projection_effect\":null", jsonl_text)
+    end
+end
+
+@testset "LOEST v0.2 production bridge real-symbol contract and negative symbol boundary" begin
+    # Verify nonexistent legacy/workload-only names are NOT exported in WannierNLQG public API.
+    exported = Set(names(WannierNLQG; all = false, imported = false))
+    for forbidden in
+        (:LinearOpticalParameters, :Transition, :InterbandGroups, :OccupiedBands, :AllBands)
+        @test !(forbidden in exported)
+    end
+    for required in (
+        :BandSelection,
+        :LinearOpticalResponseParameters,
+        :SeparateRelaxation,
+        :SHGParameters,
+        :OpticalParameters,
+        :GeometryParameters,
+        :Numerics,
+        :FullTensor,
+        :KSliceSelection,
+        :TensorComponent,
+        :TaskSpec,
+        :BZMesh,
+        :KSlice,
+        :ExecutionOptions,
+        :TaskConfig,
+        :OutputOptions,
+        :run,
+    )
+        @test required in exported
+    end
+
+    # Construct every LOEST v0.2 production bridge form (WannierResponse.jl + OwnedWannierTasks.jl).
+    lat = Matrix{Float64}(I, 3, 3)
+    rv = Int[0 1 -1; 0 0 0; 0 0 0]
+    hr = zeros(ComplexF64, 4, 4, 3)
+    sr = zeros(ComplexF64, 4, 4, 3)
+    pr = zeros(ComplexF64, 4, 4, 3, 3)
+    for ch in (1:2, 3:4)
+        hr[ch, ch, 1] .= ComplexF64[0.4 0.8; 0.8 -0.4]
+        hr[ch, ch, 2] .= ComplexF64[0.0 0.5; 0.0 0.0]
+        hr[ch, ch, 3] .= ComplexF64[0.0 0.0; 0.5 0.0]
+        sr[ch, ch, 1] .= Matrix{ComplexF64}(I, 2, 2)
+        pr[ch[1], ch[1], 1, 1] = 0.1
+        pr[ch[2], ch[2], 1, 1] = 0.35
+    end
+    model = C.NonorthogonalLocalizedModel(
+        lattice = lat,
+        r_vectors = rv,
+        hamiltonian_r = hr,
+        overlap_r = sr,
+        position_r = pr,
+        spin_representation = :spinor,
+        magnetic_state = :collinear,
+        spin_orbit_coupling = true,
+        spin_ordering = :blocked,
+        retain_raw = false,
+    )
+    loest_params = (
+        producer = "LOEST",
+        input_identity = "synthetic-loest-bridge-v02",
+        accepted_generation = 1,
+        mu_eV = 0.0,
+        electrons = 2.0,
+        state_multiplicity = 1,
+    )
+    input = C.NonorthogonalLocalizedInput(
+        model;
+        parameters = loest_params,
+        source_file = "",
+        wannier_center_convention = "Convention_II",
+        copy_data = false,
+    )
+    @test input isa C.NonorthogonalLocalizedInput
+
+    # BandSelection forms consumed by LOEST WannierResponse.jl.
+    bs_all = BandSelection(; groups = nothing, occupied_sum = :none)
+    bs_occ = BandSelection(; groups = nothing, occupied_sum = :only)
+    bs_sub = BandSelection(; groups = [[1, 2], [3, 4]], occupied_sum = :include)
+    bs_single = BandSelection(; groups = [[1], [2]], occupied_sum = :none)
+    @test bs_all isa BandSelection &&
+          bs_occ isa BandSelection &&
+          bs_sub isa BandSelection &&
+          bs_single isa BandSelection
+
+    # Parameter & Numerics constructors consumed by LOEST WannierResponse.jl.
+    lor_spec = TaskSpec(
+        id = "loest_lor",
+        quantity = "LOR",
+        method = "Conventional",
+        physics = LinearOpticalResponseParameters(
+            photon_energies = [0.6, 1.2],
+            fermi_energy = 0.0,
+            temperature = 300.0,
+            relaxation = SeparateRelaxation(gamma_intra_ev = 0.05, gamma_inter_ev = 0.05),
+        ),
+        numerics = nothing,
+        observable = FullTensor(),
+    )
+    sc_spec = TaskSpec(
+        id = "loest_sc",
+        quantity = "SC",
+        method = "Conventional",
+        physics = OpticalParameters(
+            photon_energies = [0.8, 1.2],
+            fermi_energy = 0.0,
+            temperature = 300.0,
+        ),
+        numerics = Numerics(
+            denominator_regularization = 0.001,
+            broadening = 0.08,
+            broadening_type = "Gaussian",
+            transition_window_factor = 5.0,
+        ),
+        observable = FullTensor(),
+    )
+    shg_spec = TaskSpec(
+        id = "loest_shg",
+        quantity = "SHG",
+        method = "Conventional",
+        physics = SHGParameters(
+            photon_energies = [0.8, 1.2],
+            fermi_energy = 0.0,
+            temperature = 300.0,
+            output = :both,
+            response = :both,
+        ),
+        numerics = Numerics(
+            denominator_regularization = 0.001,
+            intermediate_regularization = 0.01,
+            broadening = 0.08,
+            low_frequency_broadening = 0.01,
+            degeneracy_threshold = 1e-4,
+            eta_correction = false,
+        ),
+        observable = FullTensor(),
+    )
+    bck_spec = TaskSpec(
+        id = "loest_bck",
+        quantity = "BCK",
+        method = "Conventional",
+        physics = GeometryParameters(),
+        numerics = Numerics(denominator_regularization = 0.001),
+        observable = KSliceSelection(
+            component = TensorComponent(1, 2),
+            bands = BandSelection(; groups = [[1, 2], [3, 4]], occupied_sum = :none),
+        ),
+    )
+    bck_occ_spec = TaskSpec(
+        id = "loest_bck_occ",
+        quantity = "BCK",
+        method = "Conventional",
+        physics = GeometryParameters(fermi_energy = 0.0, temperature = 300.0),
+        numerics = Numerics(denominator_regularization = 0.001),
+        observable = KSliceSelection(component = TensorComponent(1, 2), bands = bs_occ),
+    )
+
+    bz = BZMesh(k_mesh = (2, 1, 1), spatial_dimension = 3)
+    ks = KSlice(
+        k_mesh = (2, 2),
+        spatial_dimension = 3,
+        origin = (0.0, 0.0, 0.0),
+        vector_1 = (1.0, 0.0, 0.0),
+        vector_2 = (0.0, 1.0, 0.0),
+    )
+    exec_direct = ExecutionOptions(fourier_backend = "direct")
+    exec_mixed = ExecutionOptions(fourier_backend = "mixed", NKdiv = (1, 1, 1), NKFFT = (2, 1, 1))
+    @test bz isa BZMesh && ks isa KSlice && exec_mixed isa ExecutionOptions
+
+    mktempdir() do dir
+        cfg_bz = TaskConfig(
+            model = input,
+            sampling = bz,
+            tasks = [lor_spec, sc_spec, shg_spec],
+            execution = exec_direct,
+            output = OutputOptions(
+                output_root = joinpath(dir, "bz"),
+                system_name = "LOEST",
+                response_output_digits = 17,
+                progress_enabled = false,
+            ),
+        )
+        cfg_ks = TaskConfig(
+            model = input,
+            sampling = ks,
+            tasks = [bck_spec, bck_occ_spec],
+            execution = exec_direct,
+            output = OutputOptions(
+                output_root = joinpath(dir, "ks"),
+                system_name = "LOEST",
+                response_output_digits = 17,
+                progress_enabled = false,
+            ),
+        )
+        # Default zero-copy sharing across multiple LOEST TaskConfigs on the same rank.
+        @test cfg_bz.model === input && cfg_ks.model === input
+        res_bz = WannierNLQG.run(cfg_bz)
+        res_ks = WannierNLQG.run(cfg_ks)
+        @test length(res_bz.task_results) == 3 && !isempty(res_bz.outputs)
+        @test length(res_ks.task_results) == 2 && !isempty(res_ks.outputs)
+        @test cfg_bz.output.output_root == joinpath(dir, "bz")
+        @test length(cfg_bz.tasks) == 3
     end
 end
 end

@@ -111,6 +111,22 @@ def load_matrix(path: str | Path, metadata: KSliceMetadata, role: str) -> tuple[
     if source.name not in metadata.outputs:
         raise VisualizationError("K-slice matrix is not enumerated by metadata [Outputs]")
     try:
+        head_lines = [
+            line.strip()
+            for line in source.read_text(encoding="utf-8").splitlines()[:24]
+            if line.strip()
+        ]
+    except OSError as exc:
+        raise VisualizationError(f"cannot read K-slice matrix {source}: {exc}") from exc
+    if any(line.startswith("#") for line in head_lines):
+        raise VisualizationError(
+            f"K-slice file {source.name} contains '#' header lines and appears to use a tabular "
+            "(kx, ky, kz, ...) K-slice format (such as SHCK/ACSHCK, AHCK/LORK/LTK/OMK, "
+            "BCDCK/BCQCK, or SHGK/JCK/THGK); plot_kslice.jl only plots headerless 2D (Nu, Nv) "
+            "grid matrices (SCK/ICK/SVK/QMK/BCK/QGK/QKK/SSCK/ISCK/PDSCK/PDICK) -- read tabular "
+            "K-slice outputs with read_spin_hall_result or a standard column table loader"
+        )
+    try:
         matrix = np.loadtxt(source, ndmin=2)
     except (OSError, ValueError) as exc:
         raise VisualizationError(f"cannot parse K-slice matrix {source}: {exc}") from exc
@@ -140,10 +156,10 @@ def combine_parts(real_values: np.ndarray, imag_values: np.ndarray | None, part:
 def load_model_lattice(metadata: KSliceMetadata, override: str | None = None) -> ModelLattice:
     """Use only the actual producer's geometry snapshot; source identities are opaque."""
     if override:
-        raise VisualizationError("model-file override cannot replace captured Geometry; use migrate_kslice_metadata.py for old metadata")
+        raise VisualizationError("model-file override cannot replace captured Geometry; regenerate K-slice metadata with the current WannierNLQG writer")
     geometry = metadata.geometry
     if geometry.get("schema") != "wanniernlqg.model-geometry/1":
-        raise VisualizationError("Cartesian K-slice requires current Geometry metadata; use migrate_kslice_metadata.py explicitly")
+        raise VisualizationError("Cartesian K-slice requires current Geometry metadata (wanniernlqg.model-geometry/1); regenerate metadata with the current WannierNLQG writer")
     convention = "row-lattice: R_cart = R_frac(row) * lattice; q_frac = lattice * q_cart / 2pi"
     if geometry.get("lattice_convention") != convention:
         raise VisualizationError("unsupported metadata lattice convention")

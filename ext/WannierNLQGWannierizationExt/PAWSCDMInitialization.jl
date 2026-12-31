@@ -66,19 +66,6 @@ function _paw_scdm_source_identity(payload)
     )
 end
 
-# Minimal alias-free odd FFT grid enclosing every stored G vector.
-function _paw_scdm_sampling_grid(native)
-    maxima = zeros(Int, 3)
-    for point in native.kpoints
-        size(point.g_vectors, 2) == 3 ||
-            throw(ArgumentError("SCDM_INPUT_PRECONDITION: G-vector dimensions differ"))
-        length(unique(Tuple.(eachrow(point.g_vectors)))) == size(point.g_vectors, 1) ||
-            throw(ArgumentError("SCDM_INPUT_PRECONDITION: duplicate G vectors"))
-        maxima .= max.(maxima, vec(maximum(abs, point.g_vectors; dims = 1)))
-    end
-    return Tuple(2 .* maxima .+ 1)
-end
-
 # Construct the positive PAW-S overlap and its symmetric Lowdin inverse square root.
 function _paw_scdm_lowdin(metric, kpoint, point)
     overlap, _, _ = _strict_metric_overlap(
@@ -119,68 +106,6 @@ function _paw_scdm_anchor_samples(point, lowdin, sampling_grid)
         @views samples[band, ((spin - 1) * ngrid + 1):(spin * ngrid)] .= vec(values)
     end
     return samples
-end
-
-# Decode selected column identifiers into grid coordinates and spin rows.
-function _paw_scdm_selected_coordinates(selected, sampling_grid)
-    ngrid = prod(sampling_grid)
-    indices = zeros(Int, 4, length(selected))
-    coordinates = zeros(Float64, 3, length(selected))
-    cartesian = CartesianIndices(sampling_grid)
-    for (column, selected_column) in enumerate(selected)
-        spin = fld(selected_column - 1, ngrid) + 1
-        linear = mod(selected_column - 1, ngrid) + 1
-        grid_index = Tuple(cartesian[linear])
-        indices[1:3, column] .= grid_index
-        indices[4, column] = spin
-        coordinates[:, column] .=
-            (Float64.(collect(grid_index)) .- 1.0) ./ Float64.(collect(sampling_grid))
-    end
-    return indices, coordinates
-end
-
-# Build and audit one deterministic PAW-S SCDM frame at a completed k point.
-function _paw_scdm_frame_at_kpoint(point, metric, kpoint, coordinates, selected_spin)
-    overlap, lowdin = _paw_scdm_lowdin(metric, kpoint, point)
-    return _paw_scdm_frame_from_metric(point, overlap, lowdin, kpoint, coordinates, selected_spin)
-end
-
-# Apply the unchanged SCDM algebra to coordinator-prepared metric matrices.
-function _paw_scdm_frame_from_metric(point, overlap, lowdin, kpoint, coordinates, selected_spin)
-    phases = exp.(2im * pi .* (point.g_vectors * coordinates))
-    values = zeros(ComplexF64, size(point.coefficients, 1), size(coordinates, 2))
-    for column in axes(coordinates, 2)
-        spin = selected_spin[column]
-        @views values[:, column] .= point.coefficients[:, :, spin] * phases[:, column]
-    end
-    whitened_values = transpose(lowdin) * values
-    seed = conj.(whitened_values)
-    decomposition = svd(seed)
-    singular_values = decomposition.S
-    threshold = max(1.0e-12, maximum(singular_values) * 1.0e-10)
-    rank_value = count(value -> value > threshold, singular_values)
-    rank_value == size(seed, 2) || throw(
-        ArgumentError(
-            "SCDM_INPUT_PRECONDITION: PAW-S SCDM selected-column rank $(rank_value) is smaller than $(size(seed, 2)) at k=$(kpoint)",
-        ),
-    )
-    whitened_frame = decomposition.U[:, 1:size(seed, 2)] * decomposition.Vt
-    physical_frame = lowdin * whitened_frame
-    euclidean = svd(physical_frame)
-    frame = euclidean.U[:, 1:size(seed, 2)] * euclidean.Vt
-    generalized_residual = maximum(abs, overlap - I)
-    paw_s_residual = maximum(abs, frame' * overlap * frame - I)
-    euclidean_residual = maximum(abs, frame' * frame - I)
-    condition = maximum(singular_values) / minimum(singular_values)
-    return (
-        frame = frame,
-        singular_values = singular_values,
-        rank = rank_value,
-        condition = condition,
-        generalized_residual = generalized_residual,
-        paw_s_residual = paw_s_residual,
-        euclidean_residual = euclidean_residual,
-    )
 end
 
 # Atomically persist the self-contained PAW-S SCDM initialization artifact.
@@ -269,133 +194,11 @@ function _prepare_paw_scdm_input_artifact(
     num_wannier,
     construction_policy,
 )
-    isfile(gauge_hdf5) || throw(ArgumentError("SCDM_INPUT_PRECONDITION: gauge HDF5 does not exist"))
-    isfile(representation_hdf5) ||
-        throw(ArgumentError("SCDM_INPUT_PRECONDITION: representation HDF5 does not exist"))
-    gauge_reference = IO.scientific_source_collection_definition(Dict("GAUGE"=>abspath(gauge_hdf5)))
-    representation_reference = IO.scientific_source_collection_definition(
-        Dict("REPRESENTATION"=>abspath(representation_hdf5)),
+    throw(
+        ArgumentError(
+            "STAR_GAUGE_RETIRED: prepare_paw_scdm_input_artifact depended on retired StarCovariantPAWGauge",
+        ),
     )
-    readback = _read_star_covariant_paw_gauge_hdf5(gauge_hdf5; construction_policy)
-    payload = readback.payload
-    representation =
-        read_band_representation_hdf5(representation_hdf5; content_authentication = false)
-    native = payload.native
-    nbands = size(first(native.kpoints).coefficients, 1)
-    nkpoints = length(native.kpoints)
-    0 < num_wannier <= nbands ||
-        throw(ArgumentError("SCDM_INPUT_PRECONDITION: invalid SCDM target dimension"))
-    size(representation.energies_ev) == (nbands, nkpoints) ||
-        throw(ArgumentError("SCDM_INPUT_PRECONDITION: representation band/k dimensions differ"))
-    representation.spinor == native.spinor ||
-        throw(ArgumentError("SCDM_INPUT_PRECONDITION: spinor identity differs"))
-    representation.mp_grid == native.mp_grid ||
-        throw(ArgumentError("SCDM_INPUT_PRECONDITION: MP grid identity differs"))
-    kpoints = Matrix{Float64}(undef, nkpoints, 3)
-    for k in 1:nkpoints
-        kpoints[k, :] .= native.kpoints[k].k_fractional
-    end
-    maximum(abs, representation.kpoints_fractional - kpoints) <= 1.0e-10 ||
-        throw(ArgumentError("SCDM_INPUT_PRECONDITION: k-point identity differs"))
-    haskey(representation.input_definitions, "wavefunction_gauge") || throw(
-        ArgumentError("SCDM_INPUT_PRECONDITION: representation complete gauge reference required"),
-    )
-    IO.validate_scientific_input_definitions_equal(
-        gauge_reference,
-        representation.input_definitions["wavefunction_gauge"];
-        mismatch_error = "SCDM_INPUT_PRECONDITION: representation gauge source differs",
-    )
-    readback.band_frame_contract === nothing && throw(ArgumentError("SCDM_CURRENT_FRAME_REQUIRED"))
-    gauge_frame_definition = readback.band_frame_contract.contract_definition
-    get(representation.conventions, "wavefunction_gauge_definition", "MISSING") ==
-    gauge_frame_definition || throw(ArgumentError("SCDM_INPUT_PRECONDITION: gauge digest differs"))
-    authority = get(payload.source_metadata, "authoritative_hamiltonian", "native_dft")
-    authority_definition =
-        _paw_scdm_authority_definition(payload.input_sha256, "AUTHORITATIVE_HAMILTONIAN_SHA256")
-    representation_authority_definition = _paw_scdm_authority_definition(
-        representation.conventions,
-        "authoritative_hamiltonian_sha256",
-    )
-    get(representation.conventions, "authoritative_hamiltonian", "MISSING") == authority ||
-        throw(ArgumentError("SCDM_INPUT_PRECONDITION: Hamiltonian authority differs"))
-    representation_authority_definition == authority_definition ||
-        throw(ArgumentError("SCDM_INPUT_PRECONDITION: authority definition differs"))
-    for key in intersect(keys(payload.input_sha256), keys(representation.input_sha256))
-        payload.input_sha256[key] == representation.input_sha256[key] ||
-            throw(ArgumentError("SCDM_INPUT_PRECONDITION: source digest differs for $(key)"))
-    end
-    source_identity = _paw_scdm_source_identity(payload)
-    source_identity["construction_policy"] = String(construction_policy)
-    sampling_grid = _paw_scdm_sampling_grid(native)
-    _, anchor_lowdin = _paw_scdm_lowdin(payload.metric, 1, native.kpoints[1])
-    anchor_samples = _paw_scdm_anchor_samples(native.kpoints[1], anchor_lowdin, sampling_grid)
-    pivoted = qr(anchor_samples, ColumnNorm())
-    selected = Vector(pivoted.p)[1:num_wannier]
-    selected_grid_indices, coordinates = _paw_scdm_selected_coordinates(selected, sampling_grid)
-    frames = zeros(ComplexF64, nbands, num_wannier, nkpoints)
-    projectors = zeros(ComplexF64, nbands, nbands, nkpoints)
-    singular_values = zeros(Float64, num_wannier, nkpoints)
-    ranks = zeros(Int, nkpoints)
-    conditions = zeros(Float64, nkpoints)
-    generalized = zeros(Float64, nkpoints)
-    paw_s_residuals = zeros(Float64, nkpoints)
-    euclidean_residuals = zeros(Float64, nkpoints)
-    selected_spin = vec(selected_grid_indices[4, :])
-    function consume_frame(kpoint, result)
-        frames[:, :, kpoint] .= result.frame
-        projectors[:, :, kpoint] .= result.frame * result.frame'
-        singular_values[:, kpoint] .= result.singular_values
-        ranks[kpoint] = result.rank
-        conditions[kpoint] = result.condition
-        generalized[kpoint] = result.generalized_residual
-        paw_s_residuals[kpoint] = result.paw_s_residual
-        euclidean_residuals[kpoint] = result.euclidean_residual
-    end
-    function load_metric(kpoint)
-        point = native.kpoints[kpoint]
-        overlap, lowdin = _paw_scdm_lowdin(payload.metric, kpoint, point)
-        return (point, overlap, lowdin)
-    end
-    contract = "ordinary-paw-scdm-values/2"
-    foreach_preparation_block(
-        (k, inputs) -> _paw_scdm_frame_from_metric(inputs..., k, coordinates, selected_spin),
-        load_metric,
-        consume_frame,
-        nkpoints;
-        contract,
-        label = "paw-scdm",
-        reuse_completed_blocks = false,
-    )
-    artifact = PAWSCDMInputArtifact(
-        PAW_SCDM_INPUT_SCHEMA_VERSION,
-        frames,
-        projectors,
-        selected_grid_indices,
-        sampling_grid,
-        singular_values,
-        ranks,
-        conditions,
-        generalized,
-        paw_s_residuals,
-        euclidean_residuals,
-        kpoints,
-        native.mp_grid,
-        native.spinor,
-        gauge_reference,
-        representation_reference,
-        authority,
-        authority_sha256,
-        gauge_frame_definition,
-        source_identity,
-        "NOT_PERFORMED",
-    )
-    IO.validate_scientific_source_collection(Dict("GAUGE"=>abspath(gauge_hdf5)), gauge_reference)
-    IO.validate_scientific_source_collection(
-        Dict("REPRESENTATION"=>abspath(representation_hdf5)),
-        representation_reference,
-    )
-    _paw_scdm_write(output_hdf5, artifact)
-    return artifact
 end
 
 # Read, structurally validate, and digest-check a PAW-S SCDM artifact.

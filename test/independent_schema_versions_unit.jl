@@ -11,5 +11,4 @@
     operator_export =
         first(WannierNLQG.Wannierization._load_wannierization_extension!()).OperatorExport
     @test operator_export.WANNIER_HAMILTONIAN_OPERATOR_GENERATION_SCHEMA_VERSION == "2.0"
-    @test extension.PAW_BLOCK_PARTITION_AUDIT_SCHEMA_VERSION == "2.0"
 end

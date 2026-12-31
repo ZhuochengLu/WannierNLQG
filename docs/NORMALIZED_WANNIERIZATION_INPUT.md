@@ -36,6 +36,10 @@ amn_file = "tiny.amn"
 [windows]
 outer_min_ev = -2.0
 outer_max_ev = 2.0
+# Optional projectability-disentangled Wannierization (PDWF):
+# dis_proj_auto = true          # deterministic 3-class multi-Otsu (mutually exclusive with manual bounds)
+# dis_proj_min = 0.01           # manual outer projectability lower bound in [0, 1]
+# dis_proj_max = 0.95           # manual frozen projectability lower bound in [0, 1]
 
 [solver]
 initialization = "amn"
@@ -49,7 +53,7 @@ conv_window = 3
 [output]
 checkpoint_hdf5 = "results/tiny.wannierization.h5"
 num_print_cycles = 1
-num_dump_cycles = 100
+num_dump_cycles = 0
 ```
 
 This example specifies a synthetic geometry, not a material model. The executable
@@ -64,16 +68,12 @@ change. A zero previous Z objective is stable only against another exact zero.
 Numerical admissibility checks retain their independent thresholds.
 
 Zero stage limits skip that optimization stage. Both zero retains initialization
-and performs the requested output work. Print/dump intervals count accepted
-stage steps; zero disables periodic actions, not final output or stage-boundary
-checkpointing. Rejected trial steps must not become accepted checkpoints.
-
-For explicit restart, select `initialization = "restart"` and add
-`[checkpoint] restart_hdf5 = "previous.wannierization.h5"`. The physical input,
-projection and window definition must remain compatible. A new output filename
-avoids replacing the source checkpoint. Cumulative continuation, changed stopping
-controls and export-only restart are under focused validation; a successful fresh
-solve alone is not evidence for those paths.
+and performs the requested output work. `num_dump_cycles` defaults to `0` (terminal
+checkpoint persistence only); periodic mid-solve dumping (`num_dump_cycles > 0`),
+`initialization = "restart"`, `checkpoint.restart_hdf5`, and `checkpoint.recovery = "export"`
+are retired on the active fast-engine construction path and rejected at preflight.
+Historical checkpoint files remain readable by the terminal checkpoint reader for
+inspection and export, but do not resume mid-solve optimization.
 
 Checkpoint storage defaults to `storage = "embedded"` (wire 3.0). Optional
 `storage = "referenced"` writes wire 3.1 and requires an explicit
